@@ -5,8 +5,8 @@
     "EPISODE_STEPS": 2400,
     "LEARNER_CARRY": true
   },
-  "timestamp": "2026-12-13T15:08:45.911Z",
-  "metricDefinition": "ambush hit = bot passes within 70 px of the predicted node within 12 s of placement",
+  "timestamp": "2026-12-14T01:34:58.891Z",
+  "metricDefinition": "ambush hit = bot passes within 140 px of the predicted node within 12 s of placement",
   "learning": {
     "learning": true,
     "episodes": 24,

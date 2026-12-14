@@ -106,7 +106,7 @@ const sStatic = summarize(staticCond);
 const report = {
   config: CFG,
   timestamp: new Date().toISOString(),
-  metricDefinition: 'ambush hit = bot passes within 70 px of the predicted node within 12 s of placement',
+  metricDefinition: `ambush hit = bot passes within ${DISPATCH_TUNING.HIT_R} px of the predicted node within ${DISPATCH_TUNING.WINDOW} s of placement`,
   learning: sLearning,
   static: sStatic,
   improvement: {

@@ -4,7 +4,8 @@
 
 You drive contracts through a procedurally generated neon city. Break traffic laws and the heat rises. The police chief watches where you drive, builds a live model of your habits, and starts placing ambush units and roadblocks **on the roads you are about to use**. An on-screen AI panel shows you exactly what it has learned — and a seeded benchmark proves the learning works.
 
-- Playable build: **【deployed link — filled in by the author on the submission form】**
+- Playable build (deployed): **https://kkkkikun.github.io/contest-c25-neon-precinct/**
+- Public repository: **https://github.com/kkkkikun/contest-c25-neon-precinct**
 - Video: see the submission form attachment (real gameplay capture, ≤5 min)
 
 ---
@@ -25,7 +26,7 @@ The game is plain HTML + JavaScript with **zero runtime dependencies** — no in
 |---|---|
 | From the zip | Unzip, open **`index-offline.html`** (single-file build) in any modern browser. |
 | From the repo | Open `index.html` (ES modules version) — if your browser blocks modules on `file://`, run `python3 -m http.server` and open `http://localhost:8000`. |
-| Reproduce everything | `npm test` (54 tests, ~100 assertions) · `node tools/benchmark.mjs` (re-generates the numbers below) · `python3 tools/build_bundle.py` (rebuilds `neon.bundle.js`). |
+| Reproduce everything | `npm test` (54 tests, ~105 assertions) · `node tools/benchmark.mjs` (re-generates the numbers below) · `python3 tools/build_bundle.py` (rebuilds `neon.bundle.js`). |
 
 URL parameters: `?seed=1234` picks a different city (same seed = same city and same physics replay), `?ai=0` swaps the learning chief for the static control chief (useful to feel the difference yourself).
 
@@ -46,10 +47,10 @@ Seed `20261213`, Node v22.21.1, Linux server (results reproduce bit-identically 
 
 | Condition | Ambushes placed | Hits | Overall rate | Confidence (start → end) |
 |---|---|---|---|---|
-| **Learning chief** | 114 | **66** | **57.9 %** | 34 % → 100 % (per-episode) |
+| **Learning chief** | 114 | **66** | **57.9 %** | 34 % → 100 % (first vs last episode; thirds-averages in docs/benchmark.md) |
 | **Static chief (control)** | 141 | 14 | 9.9 % | n/a (ignores memory) |
 
-**The learning chief predicts your route 5.9× more often than a non-learning one (+48.0 percentage points).** Full per-episode data: [`docs/benchmark.md`](docs/benchmark.md) / regenerate with `node tools/benchmark.mjs`.
+**The learning chief predicts your route 5.8× more often than a non-learning one (57.9% vs 9.9%; +48.0 percentage points).** Full per-episode data: [`docs/benchmark.md`](docs/benchmark.md) / regenerate with `node tools/benchmark.mjs`.
 
 Two honest footnotes:
 - Within the learning condition the hit rate is already high early (the transition table concentrates after roughly two laps of a consistent habit), so the interesting comparison is **learning vs static**, not episode 1 vs episode 24; we report both.
