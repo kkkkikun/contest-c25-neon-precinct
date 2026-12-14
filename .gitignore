@@ -1,0 +1,10 @@
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+
+# build outputs (regenerate with: python3 tools/build_bundle.py)
+# neon.bundle.js is committed on purpose: it is the offline single-file build.
+
+# local benchmark output (regenerate with: node tools/benchmark.mjs)
+out/

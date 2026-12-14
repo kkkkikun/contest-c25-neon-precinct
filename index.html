@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<meta name="theme-color" content="#070a14">
+<title>Neon Precinct — the police AI learns your routes</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<!-- HUD -->
+<div id="hud">
+  <div id="hud-top-left">
+    <div id="hud-cash" class="hud-chip">$0</div>
+    <div id="hud-heat" class="hud-chip">☆☆☆☆☆☆</div>
+  </div>
+  <div id="hud-speed-box">
+    <div id="hud-speed">0</div>
+    <div id="hud-speed-unit">km/h</div>
+  </div>
+  <div id="hud-mission-box">
+    <div id="hud-mission"></div>
+    <div id="hud-timer-wrap"><div id="hud-timer-bar"></div></div>
+    <div id="hud-timer"></div>
+  </div>
+  <div id="hud-toasts"></div>
+</div>
+
+<!-- AI learning panel + minimap -->
+<canvas id="ai-panel" width="300" height="170"></canvas>
+<canvas id="minimap" width="220" height="160"></canvas>
+
+<!-- touch controls -->
+<div id="touch-zone"></div>
+<div id="touch-buttons">
+  <button id="touch-gas" aria-label="gas">▲</button>
+  <button id="touch-brake" aria-label="brake">▼</button>
+  <button id="touch-drift" aria-label="handbrake">DRIFT</button>
+</div>
+
+<!-- title -->
+<div class="screen visible" id="screen-title">
+  <div class="title-card">
+    <div class="title-glow" data-i18n="title">NEON PRECINCT</div>
+    <div class="tagline" data-i18n="tagline">The city remembers how you drive.</div>
+    <div class="tagline-sub" data-i18n="taglineSub"></div>
+    <button id="btn-start" class="btn-primary" data-i18n="startRun">START RUN</button>
+    <div class="help-grid">
+      <div class="help-col">
+        <h3 data-i18n="howTo">How to play</h3>
+        <p data-i18n="howTo1"></p>
+        <p data-i18n="howTo2"></p>
+        <p data-i18n="howTo3"></p>
+      </div>
+      <div class="help-col">
+        <h3 data-i18n="controls">Controls</h3>
+        <p data-i18n="ctrlKeys"></p>
+        <p data-i18n="ctrlMore"></p>
+      </div>
+    </div>
+    <div class="screen-footer">
+      <button id="btn-lang-title" class="btn-ghost" data-i18n="langBtn">中文</button>
+      <span id="seed-label" class="muted"></span>
+    </div>
+    <div class="muted small" data-i18n="footer"></div>
+  </div>
+</div>
+
+<!-- busted -->
+<div class="screen" id="screen-busted">
+  <div class="title-card">
+    <div class="busted-title" data-i18n="busted">BUSTED</div>
+    <div class="tagline-sub" data-i18n="bustedSub"></div>
+    <div class="stats-grid">
+      <div><span class="muted" data-i18n="statCash"></span><b id="stat-cash">$0</b></div>
+      <div><span class="muted" data-i18n="statMissions"></span><b id="stat-missions">0</b></div>
+      <div><span class="muted" data-i18n="statDistance"></span><b id="stat-distance">0 km</b></div>
+      <div><span class="muted" data-i18n="statTopSpeed"></span><b id="stat-topspeed">0</b></div>
+      <div><span class="muted" data-i18n="statTime"></span><b id="stat-time">0 s</b></div>
+      <div><span class="muted" data-i18n="aiKnows"></span><b id="stat-aiconf">0%</b></div>
+    </div>
+    <button id="btn-again" class="btn-primary" data-i18n="runAgain">RUN AGAIN</button>
+    <div class="screen-footer">
+      <button id="btn-lang-busted" class="btn-ghost" data-i18n="langBtn">中文</button>
+    </div>
+  </div>
+</div>
+
+<!-- pause -->
+<div class="screen" id="screen-pause">
+  <div class="title-card">
+    <div class="busted-title" data-i18n="paused">PAUSED</div>
+    <button id="btn-resume" class="btn-primary" data-i18n="resume">RESUME</button>
+  </div>
+</div>
+
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

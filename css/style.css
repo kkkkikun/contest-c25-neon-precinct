@@ -1,0 +1,195 @@
+/* Neon Precinct — UI styles. Dark neon night; system font stack only (no
+   bundled font files). Canvas is fullscreen behind DOM HUD/overlays. */
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+html, body {
+  height: 100%;
+  overflow: hidden;
+  background: #070a14;
+  font-family: "Segoe UI", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #e8ecf8;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+#game { position: fixed; inset: 0; display: block; }
+
+/* ---------- HUD ---------- */
+#hud { position: fixed; inset: 0; pointer-events: none; z-index: 5; }
+
+#hud-top-left { position: absolute; top: 14px; left: 14px; display: flex; flex-direction: column; gap: 6px; }
+.hud-chip {
+  background: rgba(7, 10, 22, 0.78);
+  border: 1px solid rgba(24, 224, 200, 0.35);
+  border-radius: 8px;
+  padding: 5px 12px;
+  font: bold 15px/1.2 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  color: #9ff2e6;
+  width: max-content;
+}
+#hud-heat { color: #ffb0c8; border-color: rgba(255, 80, 120, 0.4); }
+#hud-heat.hot { color: #ff4d6d; text-shadow: 0 0 10px rgba(255, 60, 90, 0.7); }
+
+#hud-speed-box {
+  position: absolute; right: 18px; bottom: 18px;
+  background: rgba(7, 10, 22, 0.78);
+  border: 1px solid rgba(24, 224, 200, 0.35);
+  border-radius: 10px;
+  padding: 8px 16px 6px;
+  text-align: center;
+}
+#hud-speed { font: bold 34px/1 ui-monospace, Consolas, monospace; color: #d8fff8; }
+#hud-speed.hot { color: #ffd24a; }
+#hud-speed-unit { font: 10px ui-monospace, monospace; color: #7d95b5; letter-spacing: 2px; }
+
+#hud-mission-box {
+  position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
+  background: rgba(7, 10, 22, 0.8);
+  border: 1px solid rgba(255, 210, 74, 0.35);
+  border-radius: 10px;
+  padding: 8px 16px;
+  text-align: center;
+  min-width: 300px;
+}
+#hud-mission { font-size: 14px; color: #f4e9c8; }
+#hud-mission b { color: #ffd24a; }
+#hud-mission .reward { color: #41ff8a; font-weight: bold; }
+#hud-timer-wrap { height: 4px; background: rgba(255,255,255,0.12); border-radius: 2px; margin: 6px 0 3px; overflow: hidden; }
+#hud-timer-bar { height: 100%; width: 100%; background: #ffd24a; transition: width 0.15s linear; }
+#hud-timer { font: 12px ui-monospace, monospace; color: #c8d2ea; }
+
+#hud-toasts {
+  position: absolute; left: 50%; top: 96px; transform: translateX(-50%);
+  display: flex; flex-direction: column; gap: 6px; align-items: center;
+}
+.toast {
+  background: rgba(7, 10, 22, 0.9);
+  border-radius: 8px;
+  padding: 7px 16px;
+  font: bold 14px/1.3 inherit;
+  opacity: 0;
+  transform: translateY(-8px);
+  transition: all 0.25s ease;
+}
+.toast.show { opacity: 1; transform: translateY(0); }
+.toast-info { border: 1px solid rgba(120, 160, 255, 0.5); color: #bcd3ff; }
+.toast-good { border: 1px solid rgba(65, 255, 138, 0.5); color: #a4ffc8; }
+.toast-bad { border: 1px solid rgba(255, 90, 90, 0.55); color: #ffb0b0; }
+
+/* ---------- panels ---------- */
+#ai-panel {
+  position: fixed; top: 14px; right: 14px; z-index: 6;
+  border-radius: 12px;
+}
+#ai-panel.hidden { display: none; }
+#minimap {
+  position: fixed; left: 14px; bottom: 18px; z-index: 6;
+  border-radius: 10px;
+  border: 1px solid rgba(90, 120, 190, 0.35);
+}
+
+/* ---------- touch ---------- */
+#touch-zone { position: fixed; inset: 0 0 0 0; z-index: 2; display: none; }
+#touch-buttons { display: none; }
+@media (pointer: coarse) {
+  #touch-zone { display: block; }
+  #touch-buttons {
+    display: flex; gap: 14px;
+    position: fixed; right: 16px; bottom: 84px; z-index: 7;
+  }
+  #touch-buttons button {
+    width: 64px; height: 64px; border-radius: 50%;
+    border: 2px solid rgba(24, 224, 200, 0.5);
+    background: rgba(7, 10, 22, 0.6);
+    color: #9ff2e6; font: bold 12px inherit;
+  }
+  #touch-brake { border-color: rgba(255, 90, 90, 0.5); color: #ffb0b0; }
+  #touch-drift { border-color: rgba(255, 210, 74, 0.5); color: #ffe9b0; border-radius: 14px !important; }
+  .pressed { background: rgba(24, 224, 200, 0.25) !important; }
+}
+
+/* ---------- overlays ---------- */
+.screen {
+  position: fixed; inset: 0; z-index: 10;
+  display: none;
+  align-items: center; justify-content: center;
+  background: rgba(4, 6, 14, 0.72);
+  backdrop-filter: blur(3px);
+}
+.screen.visible { display: flex; }
+
+.title-card {
+  max-width: 640px; width: min(92vw, 640px);
+  background: rgba(9, 12, 24, 0.92);
+  border: 1px solid rgba(255, 60, 200, 0.4);
+  border-radius: 16px;
+  padding: 34px 38px 26px;
+  text-align: center;
+  box-shadow: 0 0 60px rgba(255, 60, 200, 0.16), 0 0 24px rgba(24, 224, 200, 0.1);
+}
+
+.title-glow {
+  font-size: clamp(34px, 7vw, 58px);
+  font-weight: 900;
+  letter-spacing: 4px;
+  color: #ff8ce0;
+  text-shadow: 0 0 22px rgba(255, 60, 200, 0.85), 0 0 6px rgba(255, 140, 224, 0.9);
+}
+.busted-title {
+  font-size: clamp(38px, 8vw, 64px);
+  font-weight: 900;
+  letter-spacing: 8px;
+  color: #ff4d6d;
+  text-shadow: 0 0 24px rgba(255, 60, 90, 0.8);
+}
+.tagline { margin-top: 10px; font-size: 16px; color: #9ff2e6; }
+.tagline-sub { margin-top: 4px; font-size: 13px; color: #93a4c8; }
+
+.btn-primary {
+  margin: 22px auto 8px;
+  display: inline-block;
+  font: bold 17px/1 inherit;
+  letter-spacing: 2px;
+  color: #061018;
+  background: linear-gradient(135deg, #18e0c8, #4dffa0);
+  border: 0;
+  border-radius: 10px;
+  padding: 13px 42px;
+  cursor: pointer;
+  box-shadow: 0 0 22px rgba(24, 224, 200, 0.45);
+}
+.btn-primary:hover { filter: brightness(1.12); }
+.btn-ghost {
+  background: none;
+  border: 1px solid rgba(160, 176, 214, 0.4);
+  color: #aebbdd;
+  border-radius: 8px;
+  padding: 6px 14px;
+  font: 13px inherit;
+  cursor: pointer;
+}
+
+.help-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+  margin-top: 18px;
+  text-align: left;
+}
+.help-col h3 { font-size: 12px; color: #ff8ce0; letter-spacing: 2px; text-transform: uppercase; margin-bottom: 8px; }
+.help-col p { font-size: 12.5px; line-height: 1.55; color: #b9c4dd; margin-bottom: 6px; }
+
+.stats-grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 10px 26px;
+  margin: 18px auto 4px; width: max-content; text-align: left;
+}
+.stats-grid .muted { display: block; font-size: 11px; }
+.stats-grid b { font: bold 18px ui-monospace, monospace; color: #d8fff8; }
+
+.screen-footer {
+  margin-top: 16px;
+  display: flex; gap: 12px; align-items: center; justify-content: center;
+}
+.muted { color: #7d8db0; font-size: 12px; }
+.small { font-size: 11px; margin-top: 10px; }

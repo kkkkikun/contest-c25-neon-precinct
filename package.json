@@ -1,0 +1,11 @@
+{
+  "name": "neon-precinct",
+  "version": "1.0.0",
+  "description": "Top-down open-city driving where the police AI learns your routes — zero runtime dependencies, runs offline.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "benchmark": "node tools/benchmark.mjs"
+  },
+  "license": "MIT"
+}
