@@ -18,7 +18,12 @@ export class Synth {
   }
 
   init() {
-    if (this.ctx) return true;
+    if (this.ctx) {
+      if (this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function') {
+        this.ctx.resume().catch(() => {});
+      }
+      return true;
+    }
     const AC = (typeof window !== 'undefined') && (window.AudioContext || window.webkitAudioContext);
     if (!AC) return false;
     const ctx = new AC();
@@ -89,6 +94,9 @@ export class Synth {
   setMuted(m) {
     this.muted = m;
     if (this.master) this.master.gain.value = m ? 0 : 0.5;
+    if (!m && this.ctx && this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function') {
+      this.ctx.resume().catch(() => {});
+    }
   }
 
   // continuous state from the sim

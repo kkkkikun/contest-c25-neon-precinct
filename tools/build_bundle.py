@@ -75,7 +75,7 @@ def main() -> int:
         '"use strict";\n'
     )
     out = banner + '\n'.join(parts) + '\n})();\n'
-    (REPO / 'neon.bundle.js').write_text(out, encoding='utf-8')
+    (REPO / 'neon.bundle.js').write_text(out, encoding='utf-8', newline='\n')
     print(f'neon.bundle.js written: {len(out)} bytes, {len(ORDER)} modules, '
           f'{len(seen_names)} unique top-level names')
     return 0

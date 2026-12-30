@@ -3068,7 +3068,13 @@ class InputController {
       else if (k === 'KeyC') this._emit('lang');
     });
     window.addEventListener('keyup', (e) => { this.keys[e.code] = false; });
-    window.addEventListener('blur', () => { this.keys = Object.create(null); });
+    window.addEventListener('blur', () => {
+      this.keys = Object.create(null);
+      this.touch.steer = 0;
+      this.touch.throttle = 0;
+      this.touch.brake = 0;
+      this.touch.handbrake = 0;
+    });
 
     this._initTouch(root);
   }
@@ -3089,13 +3095,22 @@ class InputController {
       this.touch.active = true;
       this.touch.steer = Math.max(-1, Math.min(1, (x - window.innerWidth / 2) / (window.innerWidth * 0.28)));
     };
-    zone.addEventListener('touchmove', (e) => { setSteer(e.touches[0].clientX); e.preventDefault(); }, { passive: false });
-    zone.addEventListener('touchstart', (e) => { setSteer(e.touches[0].clientX); e.preventDefault(); }, { passive: false });
-    zone.addEventListener('touchend', () => { this.touch.steer = 0; });
+    const onSteerTouch = (e) => {
+      if (!e.touches || !e.touches.length) return;
+      setSteer(e.touches[0].clientX);
+      e.preventDefault();
+    };
+    const clearSteer = () => { this.touch.steer = 0; };
+    zone.addEventListener('touchmove', onSteerTouch, { passive: false });
+    zone.addEventListener('touchstart', onSteerTouch, { passive: false });
+    zone.addEventListener('touchend', clearSteer);
+    zone.addEventListener('touchcancel', clearSteer);
     const hold = (el, prop) => {
       if (!el) return;
+      const release = () => { this.touch[prop] = 0; active(el, false); };
       el.addEventListener('touchstart', (e) => { this.touch[prop] = 1; active(el, true); e.preventDefault(); }, { passive: false });
-      el.addEventListener('touchend', () => { this.touch[prop] = 0; active(el, false); });
+      el.addEventListener('touchend', release);
+      el.addEventListener('touchcancel', release);
     };
     hold(btnA, 'throttle');
     hold(btnB, 'brake');
@@ -3180,7 +3195,12 @@ class Synth {
   }
 
   init() {
-    if (this.ctx) return true;
+    if (this.ctx) {
+      if (this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function') {
+        this.ctx.resume().catch(() => {});
+      }
+      return true;
+    }
     const AC = (typeof window !== 'undefined') && (window.AudioContext || window.webkitAudioContext);
     if (!AC) return false;
     const ctx = new AC();
@@ -3251,6 +3271,9 @@ class Synth {
   setMuted(m) {
     this.muted = m;
     if (this.master) this.master.gain.value = m ? 0 : 0.5;
+    if (!m && this.ctx && this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function') {
+      this.ctx.resume().catch(() => {});
+    }
   }
 
   // continuous state from the sim
@@ -3385,6 +3408,7 @@ function newRun() {
   camera.x = game.player.x;
   camera.y = game.player.y;
   camera.shake = 0;
+  acc = 0;
   particles.list.length = 0;
   state = 'drive';
   screens.hideAll();
@@ -3471,15 +3495,18 @@ function frame(now) {
     input.update();
   }
 
+  const driving = state === 'drive';
   let sirenLevel = 0;
-  for (const pc of game.police) {
-    if (pc.siren) {
-      const d = Math.hypot(pc.x - game.player.x, pc.y - game.player.y);
-      sirenLevel = Math.max(sirenLevel, 1 - d / 700);
+  if (driving) {
+    for (const pc of game.police) {
+      if (pc.siren) {
+        const d = Math.hypot(pc.x - game.player.x, pc.y - game.player.y);
+        sirenLevel = Math.max(sirenLevel, 1 - d / 700);
+      }
     }
   }
-  const drifting = Math.abs(game.player.vlat) > CAR_TUNING.SKID_SPEED && game.player.speed > 110;
-  synth.update(dt, { speed: state === 'drive' ? game.player.speed : 0, drifting, sirenLevel });
+  const drifting = driving && Math.abs(game.player.vlat) > CAR_TUNING.SKID_SPEED && game.player.speed > 110;
+  synth.update(dt, { speed: driving ? game.player.speed : 0, drifting, sirenLevel });
 
   camera.follow(game.player, dt);
   const vw = window.innerWidth;
@@ -3508,20 +3535,25 @@ function frame(now) {
   panel.draw(game, learner, game.dispatcher, dt);
 }
 
+function updateSeedLabel() {
+  root.getElementById('seed-label').textContent = `${t('seedLabel')} ${SEED}${LEARNING ? '' : ' · AI=STATIC'}`;
+}
+
 function startGame() {
   if (!synth.init()) { /* audio stays off; game still runs */ }
   if (state === 'title' || state === 'busted') newRun();
-  else if (state === 'pause') { state = pausedFrom; screens.hideAll(); }
+  else if (state === 'pause') { acc = 0; state = pausedFrom; screens.hideAll(); }
 }
 
 function togglePause() {
   if (state === 'drive') { pausedFrom = 'drive'; state = 'pause'; screens.show('pause'); }
-  else if (state === 'pause') { state = 'drive'; screens.hideAll(); }
+  else if (state === 'pause') { acc = 0; state = 'drive'; screens.hideAll(); }
 }
 
 function toggleLang() {
   setLang(getLang() === 'en' ? 'zh' : 'en');
   screens.applyLang();
+  updateSeedLabel();
 }
 
 input.onAction = (a) => {
@@ -3537,7 +3569,7 @@ input.onAction = (a) => {
 screens = new Screens(root, { start: startGame, resume: togglePause, lang: toggleLang });
 resize();
 window.addEventListener('resize', resize);
-root.getElementById('seed-label').textContent = `${t('seedLabel')} ${SEED}${LEARNING ? '' : ' · AI=STATIC'}`;
+updateSeedLabel();
 game = new Game(SEED, { learning: LEARNING, episode: 0 });
 learner = game.learner;
 city = new CityRenderer(game.world);

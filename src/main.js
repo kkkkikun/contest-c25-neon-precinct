@@ -74,6 +74,7 @@ function newRun() {
   camera.x = game.player.x;
   camera.y = game.player.y;
   camera.shake = 0;
+  acc = 0;
   particles.list.length = 0;
   state = 'drive';
   screens.hideAll();
@@ -160,15 +161,18 @@ function frame(now) {
     input.update();
   }
 
+  const driving = state === 'drive';
   let sirenLevel = 0;
-  for (const pc of game.police) {
-    if (pc.siren) {
-      const d = Math.hypot(pc.x - game.player.x, pc.y - game.player.y);
-      sirenLevel = Math.max(sirenLevel, 1 - d / 700);
+  if (driving) {
+    for (const pc of game.police) {
+      if (pc.siren) {
+        const d = Math.hypot(pc.x - game.player.x, pc.y - game.player.y);
+        sirenLevel = Math.max(sirenLevel, 1 - d / 700);
+      }
     }
   }
-  const drifting = Math.abs(game.player.vlat) > CAR_TUNING.SKID_SPEED && game.player.speed > 110;
-  synth.update(dt, { speed: state === 'drive' ? game.player.speed : 0, drifting, sirenLevel });
+  const drifting = driving && Math.abs(game.player.vlat) > CAR_TUNING.SKID_SPEED && game.player.speed > 110;
+  synth.update(dt, { speed: driving ? game.player.speed : 0, drifting, sirenLevel });
 
   camera.follow(game.player, dt);
   const vw = window.innerWidth;
@@ -197,20 +201,25 @@ function frame(now) {
   panel.draw(game, learner, game.dispatcher, dt);
 }
 
+function updateSeedLabel() {
+  root.getElementById('seed-label').textContent = `${t('seedLabel')} ${SEED}${LEARNING ? '' : ' · AI=STATIC'}`;
+}
+
 function startGame() {
   if (!synth.init()) { /* audio stays off; game still runs */ }
   if (state === 'title' || state === 'busted') newRun();
-  else if (state === 'pause') { state = pausedFrom; screens.hideAll(); }
+  else if (state === 'pause') { acc = 0; state = pausedFrom; screens.hideAll(); }
 }
 
 function togglePause() {
   if (state === 'drive') { pausedFrom = 'drive'; state = 'pause'; screens.show('pause'); }
-  else if (state === 'pause') { state = 'drive'; screens.hideAll(); }
+  else if (state === 'pause') { acc = 0; state = 'drive'; screens.hideAll(); }
 }
 
 function toggleLang() {
   setLang(getLang() === 'en' ? 'zh' : 'en');
   screens.applyLang();
+  updateSeedLabel();
 }
 
 input.onAction = (a) => {
@@ -226,7 +235,7 @@ input.onAction = (a) => {
 screens = new Screens(root, { start: startGame, resume: togglePause, lang: toggleLang });
 resize();
 window.addEventListener('resize', resize);
-root.getElementById('seed-label').textContent = `${t('seedLabel')} ${SEED}${LEARNING ? '' : ' · AI=STATIC'}`;
+updateSeedLabel();
 game = new Game(SEED, { learning: LEARNING, episode: 0 });
 learner = game.learner;
 city = new CityRenderer(game.world);
