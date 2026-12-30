@@ -26,7 +26,13 @@ export class InputController {
       else if (k === 'KeyC') this._emit('lang');
     });
     window.addEventListener('keyup', (e) => { this.keys[e.code] = false; });
-    window.addEventListener('blur', () => { this.keys = Object.create(null); });
+    window.addEventListener('blur', () => {
+      this.keys = Object.create(null);
+      this.touch.steer = 0;
+      this.touch.throttle = 0;
+      this.touch.brake = 0;
+      this.touch.handbrake = 0;
+    });
 
     this._initTouch(root);
   }
@@ -47,13 +53,22 @@ export class InputController {
       this.touch.active = true;
       this.touch.steer = Math.max(-1, Math.min(1, (x - window.innerWidth / 2) / (window.innerWidth * 0.28)));
     };
-    zone.addEventListener('touchmove', (e) => { setSteer(e.touches[0].clientX); e.preventDefault(); }, { passive: false });
-    zone.addEventListener('touchstart', (e) => { setSteer(e.touches[0].clientX); e.preventDefault(); }, { passive: false });
-    zone.addEventListener('touchend', () => { this.touch.steer = 0; });
+    const onSteerTouch = (e) => {
+      if (!e.touches || !e.touches.length) return;
+      setSteer(e.touches[0].clientX);
+      e.preventDefault();
+    };
+    const clearSteer = () => { this.touch.steer = 0; };
+    zone.addEventListener('touchmove', onSteerTouch, { passive: false });
+    zone.addEventListener('touchstart', onSteerTouch, { passive: false });
+    zone.addEventListener('touchend', clearSteer);
+    zone.addEventListener('touchcancel', clearSteer);
     const hold = (el, prop) => {
       if (!el) return;
+      const release = () => { this.touch[prop] = 0; active(el, false); };
       el.addEventListener('touchstart', (e) => { this.touch[prop] = 1; active(el, true); e.preventDefault(); }, { passive: false });
-      el.addEventListener('touchend', () => { this.touch[prop] = 0; active(el, false); });
+      el.addEventListener('touchend', release);
+      el.addEventListener('touchcancel', release);
     };
     hold(btnA, 'throttle');
     hold(btnB, 'brake');
