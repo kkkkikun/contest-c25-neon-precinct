@@ -41,7 +41,11 @@ ORDER = [
     'src/main.js',
 ]
 
-IMPORT_RE = re.compile(r'^import\b.*$', re.M)
+IMPORT_RE = re.compile(
+    r'^import\s+(?:\{[\s\S]*?\}|[^\n;]*?)\s+from\s+[\'"][^\'"]+[\'"];?[ \t]*$|'
+    r'^import\s+[\'"][^\'"]+[\'"];?[ \t]*$',
+    re.M,
+)
 EXPORT_RE = re.compile(r'^export\s+(?=(class|function|const|let|var)\b)', re.M)
 EXPORT_BRACES_RE = re.compile(r'^export\s*\{[^}]*\};?\s*$', re.M)
 TOPLEVEL_RE = re.compile(r'^(?:class|function|const|let|var)\s+([A-Za-z_$][\w$]*)', re.M)

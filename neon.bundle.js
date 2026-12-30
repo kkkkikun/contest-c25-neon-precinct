@@ -5,16 +5,28 @@
 "use strict";
 // ==================== src/core/rng.js ====================
 // rng.js — seeded deterministic PRNG (mulberry32). Pure, Node-testable.
-// The whole simulation draws randomness only from Rng instances, so runs
-// with the same seed replay identically. No Math.random() anywhere in sim/.
+// All simulation randomness flows exclusively through Rng instances so
+// identical seeds and inputs replay bit-identically. Zero Math.random().
 
+/**
+ * Deterministic 32-bit PRNG backed by mulberry32.
+ */
 class Rng {
+  /**
+   * @param {number} seed - 32-bit unsigned seed value.
+   */
   constructor(seed) {
+    if (typeof seed !== 'number' || !Number.isFinite(seed)) {
+      throw new TypeError(`Rng seed must be a finite number, got ${seed}`);
+    }
     this.state = seed >>> 0;
     this.calls = 0;
   }
 
-  // mulberry32 — returns float in [0, 1)
+  /**
+   * Returns a uniform float in [0, 1).
+   * @returns {number}
+   */
   next() {
     this.state = (this.state + 0x6D2B79F5) >>> 0;
     let t = this.state;
@@ -25,25 +37,54 @@ class Rng {
     return v;
   }
 
-  // float in [a, b)
+  /**
+   * Returns a uniform float in [a, b).
+   * @param {number} a
+   * @param {number} b
+   * @returns {number}
+   */
   range(a, b) {
     return a + (b - a) * this.next();
   }
 
-  // integer in [a, b] inclusive
+  /**
+   * Returns a uniform integer in [a, b] inclusive.
+   * @param {number} a
+   * @param {number} b
+   * @returns {number}
+   */
   int(a, b) {
     return a + Math.floor(this.next() * (b - a + 1));
   }
 
+  /**
+   * Picks a uniform element from a non-empty array.
+   * @template T
+   * @param {readonly T[]} arr
+   * @returns {T}
+   */
   pick(arr) {
+    if (!arr || arr.length === 0) {
+      throw new RangeError('Rng.pick requires a non-empty array');
+    }
     return arr[this.int(0, arr.length - 1)];
   }
 
+  /**
+   * Returns true with probability p in [0, 1].
+   * @param {number} p
+   * @returns {boolean}
+   */
   chance(p) {
     return this.next() < p;
   }
 
-  // Box-Muller normal, clamped to +/-3 sigma — used for pedestrian jitter etc.
+  /**
+   * Box-Muller normal sample clamped to +/-3 sigma.
+   * @param {number} [mean=0]
+   * @param {number} [sigma=1]
+   * @returns {number}
+   */
   gauss(mean = 0, sigma = 1) {
     const u = Math.max(this.next(), 1e-9);
     const v = this.next();
@@ -53,29 +94,66 @@ class Rng {
 }
 
 // ==================== src/core/math2.js ====================
-// math2.js — tiny 2D math helpers shared by sim/render. Pure functions only.
+// math2.js — pure 2D math helpers shared across sim and render layers.
 
 const TAU = Math.PI * 2;
 
+/**
+ * Clamps v to the closed interval [a, b].
+ * @param {number} v
+ * @param {number} a
+ * @param {number} b
+ * @returns {number}
+ */
 function clamp(v, a, b) {
   return v < a ? a : v > b ? b : v;
 }
 
+/**
+ * Linear interpolation between a and b by t.
+ * @param {number} a
+ * @param {number} b
+ * @param {number} t
+ * @returns {number}
+ */
 function lerp(a, b, t) {
   return a + (b - a) * t;
 }
 
+/**
+ * Euclidean distance between (ax, ay) and (bx, by).
+ * @param {number} ax
+ * @param {number} ay
+ * @param {number} bx
+ * @param {number} by
+ * @returns {number}
+ */
 function dist(ax, ay, bx, by) {
-  const dx = bx - ax, dy = by - ay;
+  const dx = bx - ax;
+  const dy = by - ay;
   return Math.hypot(dx, dy);
 }
 
+/**
+ * Squared Euclidean distance between (ax, ay) and (bx, by).
+ * @param {number} ax
+ * @param {number} ay
+ * @param {number} bx
+ * @param {number} by
+ * @returns {number}
+ */
 function dist2(ax, ay, bx, by) {
-  const dx = bx - ax, dy = by - ay;
+  const dx = bx - ax;
+  const dy = by - ay;
   return dx * dx + dy * dy;
 }
 
-// shortest signed difference b-a mapped into [-PI, PI]
+/**
+ * Shortest signed angular difference (b - a) wrapped into [-PI, PI].
+ * @param {number} a
+ * @param {number} b
+ * @returns {number}
+ */
 function angDiff(a, b) {
   let d = (b - a) % TAU;
   if (d > Math.PI) d -= TAU;
@@ -83,38 +161,61 @@ function angDiff(a, b) {
   return d;
 }
 
+/**
+ * Rounds a number to one decimal place.
+ * @param {number} v
+ * @returns {number}
+ */
 function round1(v) {
   return Math.round(v * 10) / 10;
 }
 
 // ==================== src/sim/world.js ====================
 // world.js — procedural neon city, fully deterministic from a seed.
-// Grid of blocks separated by two-way roads; intersections are graph nodes
-// used by traffic, police dispatch and the route learner.
-// Pure data + pure functions: no DOM, no Math.random (only the injected Rng).
+// Grid of blocks separated by two-way roads; intersections form an undirected
+// graph used by traffic, police dispatch, and the online route learner.
+// Pure simulation data: no DOM, no Math.random (only the injected Rng).
 
 
 
 
-const CITY = {
+const CITY = Object.freeze({
   ROAD: 80,        // full road width (two lanes, one each way)
-  BLOCK: 320,      // block size
+  BLOCK: 320,      // block width/height
   GW: 14,          // blocks horizontally
   GH: 10,          // blocks vertically
   LANE: 20,        // right-hand lane offset from road centerline
-  get SPACING() { return this.ROAD + this.BLOCK; }, // distance between intersections
-};
+  SPACING: 400,    // ROAD + BLOCK: distance between adjacent intersections
+});
 
-// District palettes (neon hue per quadrant). Values are HSL hues; render maps them.
-const DISTRICTS = [
-  { hue: 185, name: 'harbor' },  // NW  cyan
-  { hue: 320, name: 'midtown' }, // NE  magenta
-  { hue: 40,  name: 'old town' },// SW  amber
-  { hue: 135, name: 'east side' },// SE green
-];
+// District palettes (neon HSL hue per quadrant). Presentation maps these to colors.
+const DISTRICTS = Object.freeze([
+  Object.freeze({ hue: 185, name: 'harbor' }),    // NW cyan
+  Object.freeze({ hue: 320, name: 'midtown' }),   // NE magenta
+  Object.freeze({ hue: 40, name: 'old town' }),   // SW amber
+  Object.freeze({ hue: 135, name: 'east side' }), // SE green
+]);
 
+const WORLD_GEN = Object.freeze({
+  BLOCK_RNG_XOR: 0x5f3759df,
+  PARK_PROB: 0.14,
+  PLAZA_CUM_PROB: 0.22,
+  SIDEWALK_MARGIN: 18,
+  SUBDIVIDE_PROB: 0.55,
+  COURTYARD_GAP_PROB: 0.12,
+});
+
+/**
+ * Deterministic procedural city geometry and road graph.
+ */
 class World {
+  /**
+   * @param {number} seed - 32-bit unsigned world seed.
+   */
   constructor(seed) {
+    if (typeof seed !== 'number' || !Number.isFinite(seed)) {
+      throw new TypeError(`World seed must be a finite number, got ${seed}`);
+    }
     this.seed = seed >>> 0;
     this.road = CITY.ROAD;
     this.block = CITY.BLOCK;
@@ -146,14 +247,22 @@ class World {
     for (let j = 0; j <= gh; j++) {
       for (let i = 0; i <= gw; i++) {
         const a = id(i, j);
-        if (i < gw) { const b = id(i + 1, j); this.nodes[a].adj.push(b); this.nodes[b].adj.push(a); }
-        if (j < gh) { const b = id(i, j + 1); this.nodes[a].adj.push(b); this.nodes[b].adj.push(a); }
+        if (i < gw) {
+          const b = id(i + 1, j);
+          this.nodes[a].adj.push(b);
+          this.nodes[b].adj.push(a);
+        }
+        if (j < gh) {
+          const b = id(i, j + 1);
+          this.nodes[a].adj.push(b);
+          this.nodes[b].adj.push(a);
+        }
       }
     }
   }
 
   _buildBlocks() {
-    const rng = new Rng(this.seed ^ 0x5f3759df);
+    const rng = new Rng(this.seed ^ WORLD_GEN.BLOCK_RNG_XOR);
     const { half, spacing, gw, gh } = this;
     this.blocks = [];
     for (let j = 0; j < gh; j++) {
@@ -162,8 +271,17 @@ class World {
         const by = half + j * spacing + CITY.ROAD / 2;
         const district = (i < gw / 2 ? 0 : 1) + (j < gh / 2 ? 0 : 2);
         const roll = rng.next();
-        const type = roll < 0.14 ? 'park' : roll < 0.22 ? 'plaza' : 'buildings';
-        const block = { x: bx, y: by, w: CITY.BLOCK, h: CITY.BLOCK, i, j, district, type, buildings: [], trees: [], styleSeed: rng.int(0, 0xffffff) };
+        const type = roll < WORLD_GEN.PARK_PROB
+          ? 'park'
+          : roll < WORLD_GEN.PLAZA_CUM_PROB
+            ? 'plaza'
+            : 'buildings';
+        const block = {
+          x: bx, y: by, w: CITY.BLOCK, h: CITY.BLOCK,
+          i, j, district, type,
+          buildings: [], trees: [],
+          styleSeed: rng.int(0, 0xffffff),
+        };
         if (type === 'buildings') this._fillBuildings(rng, block);
         else if (type === 'park') this._fillPark(rng, block);
         this.blocks.push(block);
@@ -172,25 +290,25 @@ class World {
   }
 
   _fillBuildings(rng, block) {
-    const M = 18;             // sidewalk margin inside the block
+    const M = WORLD_GEN.SIDEWALK_MARGIN;
     const inner = { x: block.x + M, y: block.y + M, w: block.w - 2 * M, h: block.h - 2 * M };
-    const cols = rng.chance(0.55) ? 2 : 1;
-    const rows = rng.chance(0.55) ? 2 : 1;
+    const cols = rng.chance(WORLD_GEN.SUBDIVIDE_PROB) ? 2 : 1;
+    const rows = rng.chance(WORLD_GEN.SUBDIVIDE_PROB) ? 2 : 1;
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
-        if (cols * rows > 1 && rng.chance(0.12)) continue; // occasional courtyard gap
-        const cw = inner.w / cols, ch = inner.h / rows;
+        if (cols * rows > 1 && rng.chance(WORLD_GEN.COURTYARD_GAP_PROB)) continue;
+        const cw = inner.w / cols;
+        const ch = inner.h / rows;
         const pad = rng.range(6, 16);
-        const b = {
+        block.buildings.push({
           x: inner.x + c * cw + pad / 2,
           y: inner.y + r * ch + pad / 2,
           w: cw - pad,
           h: ch - pad,
-          tone: rng.range(0.16, 0.5),       // roof lightness
+          tone: rng.range(0.16, 0.5),
           windows: rng.chance(0.7),
           seed: rng.int(0, 0xffff),
-        };
-        block.buildings.push(b);
+        });
       }
     }
   }
@@ -210,7 +328,12 @@ class World {
     }
   }
 
-  // true when (x,y) sits on drivable asphalt (within a road corridor)
+  /**
+   * Returns true when (x, y) sits on drivable asphalt within a road corridor.
+   * @param {number} x
+   * @param {number} y
+   * @returns {boolean}
+   */
   isRoad(x, y) {
     const { half, spacing, gw, gh, w, h } = this;
     if (x < 0 || y < 0 || x > w || y > h) return false;
@@ -223,14 +346,22 @@ class World {
     return Math.abs(v - (half + t * spacing)) <= half;
   }
 
-  // nearest intersection node id
+  /**
+   * Returns the nearest intersection node index to (x, y).
+   * @param {number} x
+   * @param {number} y
+   * @returns {number}
+   */
   nearestNode(x, y) {
     const i = clamp(Math.round((x - this.half) / this.spacing), 0, this.gw);
     const j = clamp(Math.round((y - this.half) / this.spacing), 0, this.gh);
     return this.nodeId(i, j);
   }
 
-  // point on a random road edge with right-lane offset — spawn spots
+  /**
+   * Picks a random point along a road edge with right-hand lane offset.
+   * @param {Rng} rng
+   */
   randomLanePoint(rng) {
     const n1 = rng.int(0, this.nodes.length - 1);
     const adj = this.nodes[n1].adj;
@@ -238,13 +369,22 @@ class World {
     return this.lanePoint(n1, n2, rng.range(0.25, 0.75));
   }
 
-  // position along edge a->b at parameter t, offset to the right-hand lane
+  /**
+   * Position along road edge a->b at parameter t in [0, 1], offset to the right-hand lane.
+   * @param {number} a - Start node id.
+   * @param {number} b - End node id.
+   * @param {number} t - Interpolation factor along edge.
+   */
   lanePoint(a, b, t) {
-    const A = this.nodes[a], B = this.nodes[b];
-    const dx = B.x - A.x, dy = B.y - A.y;
+    const A = this.nodes[a];
+    const B = this.nodes[b];
+    const dx = B.x - A.x;
+    const dy = B.y - A.y;
     const len = Math.hypot(dx, dy) || 1;
-    const ux = dx / len, uy = dy / len;
-    const rx = -uy, ry = ux; // right-hand side in screen coords (y down)
+    const ux = dx / len;
+    const uy = dy / len;
+    const rx = -uy;
+    const ry = ux; // right-hand side in screen coordinates (+y down)
     const off = CITY.LANE;
     return {
       x: A.x + dx * t + rx * off,
@@ -255,14 +395,19 @@ class World {
     };
   }
 
+  /**
+   * Returns a structural geometry snapshot used by determinism tests.
+   */
   serialize() {
-    // structural snapshot used by determinism tests (geometry only)
     return {
       seed: this.seed,
-      w: this.w, h: this.h,
+      w: this.w,
+      h: this.h,
       nodes: this.nodes.map(n => [n.x, n.y]),
       blocks: this.blocks.map(b => ({
-        t: b.type, x: b.x, y: b.y,
+        t: b.type,
+        x: b.x,
+        y: b.y,
         bd: b.buildings.map(r => [Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h)]),
       })),
     };
@@ -271,16 +416,15 @@ class World {
 
 // ==================== src/sim/car.js ====================
 // car.js — arcade vehicle physics: acceleration, steering, handbrake drift,
-// collision against building rects and world bounds. Pure sim, no DOM.
+// and collision against building rectangles and world bounds. Pure sim, no DOM.
 //
-// The velocity vector is decomposed into forward/lateral components each step;
+// Velocity is decomposed into forward/lateral components each fixed step;
 // lateral grip is an exponential damping factor, so pulling the handbrake
-// (drift) simply lowers grip and the car slides. Deterministic: no randomness.
+// lowers grip and initiates a controlled slide. Fully deterministic.
 
 
 
-
-const CAR_TUNING = {
+const CAR_TUNING = Object.freeze({
   RADIUS: 13,
   ACCEL: 300,
   BRAKE: 560,
@@ -291,43 +435,79 @@ const CAR_TUNING = {
   GRIP: 7.5,           // lateral damping (exp coef/s)
   DRIFT_GRIP: 1.5,     // lateral damping while handbraking
   STEER_RATE: 2.9,     // rad/s at reference speed
+  DRIFT_STEER_MULT: 1.25,
   REF_SPEED: 170,      // speed at which steering reaches full rate
   RESTITUTION: 0.3,
-  SKID_SPEED: 120,     // lateral speed above which we leave marks
-};
+  TANGENTIAL_SCRUB: 0.82,
+  CRASH_IMPACT_MIN: 60,
+  SKID_SPEED: 120,     // lateral speed above which tyres leave marks
+  BODY_W: 22,
+  BODY_L: 40,
+});
 
+/**
+ * @typedef {Object} CarControls
+ * @property {number} throttle  - [0, 1]
+ * @property {number} brake     - [0, 1]
+ * @property {number} steer     - [-1, 1]
+ * @property {number} handbrake - 0 or 1
+ */
+
+/**
+ * Arcade 2D vehicle with forward/lateral velocity decomposition.
+ */
 class Car {
+  /**
+   * @param {number} x
+   * @param {number} y
+   * @param {number} [heading=0] - Radians (0 = +x).
+   */
   constructor(x, y, heading = 0) {
-    this.x = x; this.y = y;
-    this.h = heading;          // heading, radians (0 = +x)
-    this.vx = 0; this.vy = 0;  // world velocity
-    this.vf = 0;               // forward speed (signed)
-    this.vlat = 0;             // lateral speed (right positive)
-    this.steerVis = 0;         // smoothed steering for rendering
-    this.w = 22; this.l = 40;  // body size for rendering
+    this.x = x;
+    this.y = y;
+    this.h = heading;
+    this.vx = 0;
+    this.vy = 0;
+    this.vf = 0;        // signed forward speed
+    this.vlat = 0;      // signed lateral speed (right positive)
+    this.steerVis = 0;  // smoothed steering angle for presentation
+    this.w = CAR_TUNING.BODY_W;
+    this.l = CAR_TUNING.BODY_L;
     this.alive = true;
   }
 
-  get speed() { return Math.hypot(this.vx, this.vy); }
+  /** @returns {number} Euclidean speed in px/s. */
+  get speed() {
+    return Math.hypot(this.vx, this.vy);
+  }
 
-  // controls: {throttle:0..1, brake:0..1, steer:-1..1, handbrake:0/1}
+  /**
+   * Advances vehicle physics by dt seconds under the given controls.
+   * @param {number} dt - Positive finite timestep in seconds.
+   * @param {CarControls} c
+   * @param {import('./world.js').World} world
+   * @returns {Array<{type: string, impact: number}>}
+   */
   step(dt, c, world) {
+    if (!(dt > 0) || !Number.isFinite(dt)) {
+      throw new RangeError(`Car.step requires finite dt > 0, got ${dt}`);
+    }
     const T = CAR_TUNING;
-    const fx = Math.cos(this.h), fy = Math.sin(this.h);
-    const rx = -fy, ry = fx;
+    const fx = Math.cos(this.h);
+    const fy = Math.sin(this.h);
+    const rx = -fy;
+    const ry = fx;
 
-    // engine / brakes act along heading
     let vf = this.vx * fx + this.vy * fy;
     let vlat = this.vx * rx + this.vy * ry;
 
     if (c.throttle > 0) {
-      const cap = T.MAX_SPEED;
-      const headroom = clamp(1 - vf / cap, 0, 1);
+      const headroom = clamp(1 - vf / T.MAX_SPEED, 0, 1);
       vf += c.throttle * T.ACCEL * (0.35 + 0.65 * headroom) * dt;
     }
     if (c.brake > 0) {
       if (vf > 1) vf -= c.brake * T.BRAKE * dt;
-      else vf -= c.brake * T.REVERSE_ACCEL * dt; // reverse
+      else vf -= c.brake * T.REVERSE_ACCEL * dt;
     }
     vf = Math.max(vf, -T.REVERSE_MAX);
     vf *= Math.exp(-T.ROLL * dt);
@@ -335,41 +515,45 @@ class Car {
     const grip = c.handbrake ? T.DRIFT_GRIP : T.GRIP;
     vlat *= Math.exp(-grip * dt);
 
-    // steering scaled by speed (sign flips in reverse like a real car)
+    // steering scaled by forward speed (flips sign in reverse)
     const sf = clamp(vf / T.REF_SPEED, -1, 1);
-    this.h += c.steer * T.STEER_RATE * sf * dt * (c.handbrake ? 1.25 : 1);
+    this.h += c.steer * T.STEER_RATE * sf * dt * (c.handbrake ? T.DRIFT_STEER_MULT : 1);
     this.steerVis += (c.steer - this.steerVis) * Math.min(1, dt * 10);
 
     this.vx = fx * vf + rx * vlat;
     this.vy = fy * vf + ry * vlat;
-    this.vf = vf; this.vlat = vlat;
+    this.vf = vf;
+    this.vlat = vlat;
 
     this.x += this.vx * dt;
     this.y += this.vy * dt;
 
-    const events = this._collide(world);
-    return events;
+    return this._collide(world);
   }
 
   _collide(world) {
     const T = CAR_TUNING;
     const events = [];
     const r = T.RADIUS;
-    // world bounds
+
     this.x = clamp(this.x, r, world.w - r);
     this.y = clamp(this.y, r, world.h - r);
-    // building rects
+
     for (const b of world.colliders) {
-      if (this.x + r < b.x || this.x - r > b.x + b.w || this.y + r < b.y || this.y - r > b.y + b.h) continue;
-      // closest point on rect
+      if (this.x + r < b.x || this.x - r > b.x + b.w || this.y + r < b.y || this.y - r > b.y + b.h) {
+        continue;
+      }
       const cx = clamp(this.x, b.x, b.x + b.w);
       const cy = clamp(this.y, b.y, b.y + b.h);
-      let dx = this.x - cx, dy = this.y - cy;
+      let dx = this.x - cx;
+      let dy = this.y - cy;
       let d = Math.hypot(dx, dy);
       if (d === 0) {
-        // center inside rect: push out along smallest overlap axis
-        const l = this.x - b.x, rr = b.x + b.w - this.x;
-        const t = this.y - b.y, bb = b.y + b.h - this.y;
+        // center penetrated rect: eject along minimum overlap axis
+        const l = this.x - b.x;
+        const rr = b.x + b.w - this.x;
+        const t = this.y - b.y;
+        const bb = b.y + b.h - this.y;
         const m = Math.min(l, rr, t, bb);
         if (m === l) { dx = -1; dy = 0; d = 0.0001; }
         else if (m === rr) { dx = 1; dy = 0; d = 0.0001; }
@@ -377,7 +561,8 @@ class Car {
         else { dx = 0; dy = 1; d = 0.0001; }
       }
       if (d < r) {
-        const nx = dx / (d || 1), ny = dy / (d || 1);
+        const nx = dx / (d || 1);
+        const ny = dy / (d || 1);
         const push = r - d;
         this.x += nx * push;
         this.y += ny * push;
@@ -386,16 +571,19 @@ class Car {
           const impact = -vn;
           this.vx -= (1 + T.RESTITUTION) * vn * nx;
           this.vy -= (1 + T.RESTITUTION) * vn * ny;
-          // scrub some tangential speed
-          this.vx *= 0.82; this.vy *= 0.82;
-          if (impact > 60) events.push({ type: 'crash', impact });
+          this.vx *= T.TANGENTIAL_SCRUB;
+          this.vy *= T.TANGENTIAL_SCRUB;
+          if (impact > T.CRASH_IMPACT_MIN) events.push({ type: 'crash', impact });
         }
       }
     }
     return events;
   }
 
-  // hard slowdown used by roadblock hits
+  /**
+   * Hard velocity damping applied when striking a police roadblock.
+   * @param {number} [factor=0.35]
+   */
   impede(factor = 0.35) {
     this.vx *= factor;
     this.vy *= factor;
@@ -403,59 +591,86 @@ class Car {
 }
 
 // ==================== src/sim/traffic.js ====================
-// traffic.js — ambient traffic cars (drive the road graph, right-hand lane)
-// and pedestrians (walk sidewalk loops around blocks, dodge reckless cars).
-// Pure sim; randomness only through the seeded Rng handed in by Game.
+// traffic.js — ambient traffic vehicles (right-hand lane graph followers)
+// and pedestrians (sidewalk loop walkers who dodge fast cars).
+// Pure sim: randomness flows strictly through the seeded Rng from Game.
 
 
 
 
-const TRAFFIC = {
+
+const TRAFFIC = Object.freeze({
   COUNT: 26,
   CRUISE_MIN: 95,
   CRUISE_MAX: 150,
   ACCEL: 90,
   BRAKE: 260,
-  GAP: 62,          // keep this far from the car ahead
+  GAP: 62,
   PLAYER_BRAKE_D: 95,
   RADIUS: 12,
-};
+});
 
+/**
+ * Ambient civilian car following directed road edges in the right-hand lane.
+ */
 class TrafficCar {
+  /**
+   * @param {import('./world.js').World} world
+   * @param {import('../core/rng.js').Rng} rng
+   * @param {number} fromNode
+   * @param {number} toNode
+   */
   constructor(world, rng, fromNode, toNode) {
     this.world = world;
-    this.from = fromNode; this.to = toNode;
-    this.s = rng.range(30, CITY.SPACING - 60); // distance along edge
+    this.from = fromNode;
+    this.to = toNode;
+    this.s = rng.range(30, CITY.SPACING - 60);
     this.cruise = rng.range(TRAFFIC.CRUISE_MIN, TRAFFIC.CRUISE_MAX);
     this.speed = this.cruise * rng.range(0.7, 1);
     this.yieldT = 0;
     this.hue = rng.int(0, 359);
-    this.x = 0; this.y = 0; this.ux = 1; this.uy = 0;
+    this.x = 0;
+    this.y = 0;
+    this.ux = 1;
+    this.uy = 0;
+    this.h = 0;
     this._place();
   }
 
   _place() {
     const p = this.world.lanePoint(this.from, this.to, this.s / CITY.SPACING);
-    this.x = p.x; this.y = p.y; this.ux = p.ux; this.uy = p.uy;
+    this.x = p.x;
+    this.y = p.y;
+    this.ux = p.ux;
+    this.uy = p.uy;
     this.h = Math.atan2(this.uy, this.ux);
   }
 
+  /**
+   * Advances traffic car by dt seconds; returns 'traffic_hit' on player contact.
+   * @param {number} dt
+   * @param {import('./game.js').Game} game
+   * @returns {string|null}
+   */
   step(dt, game) {
     const w = this.world;
     const edgeLen = CITY.SPACING;
-    // slow for the vehicle ahead on the same edge
     let limit = this.cruise;
     for (const o of game.traffic) {
       if (o === this || o.from !== this.from || o.to !== this.to) continue;
-      if (o.s > this.s && o.s - this.s < TRAFFIC.GAP) limit = Math.min(limit, Math.max(0, o.speed - 8));
+      if (o.s > this.s && o.s - this.s < TRAFFIC.GAP) {
+        limit = Math.min(limit, Math.max(0, o.speed - 8));
+      }
     }
-    // slow / brake for the player when directly ahead
-    const pdx = game.player.x - this.x, pdy = game.player.y - this.y;
+    const pdx = game.player.x - this.x;
+    const pdy = game.player.y - this.y;
     const ahead = pdx * this.ux + pdy * this.uy;
     const side = Math.abs(pdx * -this.uy + pdy * this.ux);
     if (ahead > 0 && ahead < TRAFFIC.PLAYER_BRAKE_D && side < 26) limit = 0;
-    // yield a moment at some intersections
-    if (this.yieldT > 0) { this.yieldT -= dt; limit = 0; }
+    if (this.yieldT > 0) {
+      this.yieldT -= dt;
+      limit = 0;
+    }
 
     if (this.speed < limit) this.speed = Math.min(limit, this.speed + TRAFFIC.ACCEL * dt);
     else this.speed = Math.max(limit, this.speed - TRAFFIC.BRAKE * dt);
@@ -466,17 +681,19 @@ class TrafficCar {
       const opts = w.nodes[arr].adj.filter(n => n !== this.from);
       const pool = opts.length ? opts : w.nodes[arr].adj;
       const nxt = pool[game.rng.int(0, pool.length - 1)];
-      this.from = arr; this.to = nxt;
+      this.from = arr;
+      this.to = nxt;
       this.s -= edgeLen;
       if (game.rng.chance(0.22)) this.yieldT = game.rng.range(0.3, 0.9);
     }
     this._place();
 
-    // contact with player: shove + event (the player is the reckless one)
     const d = dist(this.x, this.y, game.player.x, game.player.y);
-    if (d < TRAFFIC.RADIUS + 13) {
-      const nx = (this.x - game.player.x) / (d || 1), ny = (this.y - game.player.y) / (d || 1);
-      this.x += nx * 6; this.y += ny * 6;
+    if (d < TRAFFIC.RADIUS + CAR_TUNING.RADIUS) {
+      const nx = (this.x - game.player.x) / (d || 1);
+      const ny = (this.y - game.player.y) / (d || 1);
+      this.x += nx * 6;
+      this.y += ny * 6;
       this.speed = Math.min(this.speed, 40);
       return 'traffic_hit';
     }
@@ -484,15 +701,24 @@ class TrafficCar {
   }
 }
 
-const PED = {
+const PED = Object.freeze({
   SPEED: 24,
   RADIUS: 5,
-  INSET: 14,   // sidewalk inset from block edge
-};
+  INSET: 14,
+});
 
+/**
+ * Sidewalk pedestrian looping around a single city block perimeter.
+ */
 class Pedestrian {
+  /**
+   * @param {import('./world.js').World} world
+   * @param {import('../core/rng.js').Rng} rng
+   * @param {object} block
+   */
   constructor(world, rng, block) {
-    this.world = world; this.block = block;
+    this.world = world;
+    this.block = block;
     const inset = PED.INSET;
     this.path = [
       { x: block.x + inset, y: block.y + inset },
@@ -502,33 +728,39 @@ class Pedestrian {
     ];
     this.seg = rng.int(0, 3);
     this.t = rng.range(0.1, 0.9);
-    this.dir = rng.chance(0.5) ? 1 : -1; // walk direction around the loop
+    this.dir = rng.chance(0.5) ? 1 : -1;
     this.speed = PED.SPEED * rng.range(0.8, 1.25);
     this.tone = rng.range(0.3, 0.8);
     this.dodge = 0;
+    this.x = 0;
+    this.y = 0;
+    this.h = 0;
     this._place();
-  }
-
-  _perim() {
-    const p = this.path;
-    return 2 * ((p[1].x - p[0].x) + (p[2].y - p[1].y));
   }
 
   _place() {
     const p = this.path;
-    const a = p[this.seg], b = p[(this.seg + 1) % 4];
+    const a = p[this.seg];
+    const b = p[(this.seg + 1) % 4];
     this.x = a.x + (b.x - a.x) * this.t;
     this.y = a.y + (b.y - a.y) * this.t;
     this.h = Math.atan2(b.y - a.y, b.x - a.x) * this.dir;
   }
 
+  /**
+   * Advances pedestrian by dt seconds; returns 'ped_hit' on high-speed impact.
+   * @param {number} dt
+   * @param {import('./game.js').Game} game
+   * @returns {string|null}
+   */
   step(dt, game) {
-    // dodge if a fast car is close
     const d = dist(this.x, this.y, game.player.x, game.player.y);
     if (d < 46 && game.player.speed > 150) this.dodge = 0.8;
     if (this.dodge > 0) this.dodge -= dt;
 
-    const edgeLen = Math.hypot(this.path[(this.seg + 1) % 4].x - this.path[this.seg].x, this.path[(this.seg + 1) % 4].y - this.path[this.seg].y);
+    const a = this.path[this.seg];
+    const b = this.path[(this.seg + 1) % 4];
+    const edgeLen = Math.hypot(b.x - a.x, b.y - a.y);
     this.t += (this.dir * (this.dodge > 0 ? this.speed * 2.4 : this.speed) * dt) / edgeLen;
     while (this.t > 1) { this.t -= 1; this.seg = (this.seg + this.dir + 4) % 4; }
     while (this.t < 0) { this.t += 1; this.seg = (this.seg + this.dir + 4) % 4; }
@@ -542,6 +774,9 @@ class Pedestrian {
   }
 }
 
+/**
+ * Spawns deterministic ambient traffic cars across the road graph.
+ */
 function spawnTraffic(world, rng, count = TRAFFIC.COUNT) {
   const cars = [];
   for (let k = 0; k < count; k++) {
@@ -553,6 +788,9 @@ function spawnTraffic(world, rng, count = TRAFFIC.COUNT) {
   return cars;
 }
 
+/**
+ * Spawns deterministic sidewalk pedestrians across city blocks.
+ */
 function spawnPedestrians(world, rng, perBlockChance = 0.35) {
   const peds = [];
   for (const b of world.blocks) {
@@ -562,27 +800,38 @@ function spawnPedestrians(world, rng, perBlockChance = 0.35) {
 }
 
 // ==================== src/sim/learner.js ====================
-// learner.js — the in-game learning AI's memory. This is the honest core of
-// the feature: a small ONLINE model that updates in the player's browser
-// (no external API, no paid service) and is fully Node-testable.
+// learner.js — online in-browser police route learner.
+// Pure, deterministic, zero external dependencies, Node-testable.
 //
-// Two memories:
-//  1. A visit-count heat grid over the city (where the player tends to drive).
-//  2. A Markov transition table between intersections (which way the player
-//     tends to turn). Entries decay with a half-life so recent habits weigh
-//     more than old ones. Decay is applied lazily per touched entry.
+// Maintains two lazily-decayed online memories:
+//  1. Visit-count spatial heat grid (160 px cells, 90 s half-life).
+//  2. First-order Markov transition table over city intersections (from -> to).
 //
-// Values are therefore *approximate* (untouched entries are not decayed),
-// which is fine: the model is only ever read through relative comparisons
-// (argmax over a row, heat normalized by the running max).
+// Decay is applied lazily when an entry is touched. Consumers only read
+// relative quantities (row argmax, heat normalized by runningMaxCell),
+// keeping per-update cost O(1) (~microseconds).
 
 
 
-const CELL = 160;                 // heat grid cell size in px
-const HALF_LIFE_STEPS = 60 * 90;  // 90 s of sim time (fixed 60 Hz steps)
+const LEARNER_CONFIG = Object.freeze({
+  SCHEMA_VERSION: 1,
+  CELL: 160,                 // heat grid cell size in px
+  HALF_LIFE_STEPS: 60 * 90,  // 90 s of sim time at 60 Hz
+  CONF_SATURATION: 60,       // transition count scale for confidence saturation
+  HEAT_VISIBLE_MIN: 0.05,
+});
+
+const CELL = LEARNER_CONFIG.CELL;
+const HALF_LIFE_STEPS = LEARNER_CONFIG.HALF_LIFE_STEPS;
 const LN2 = Math.log(2);
 
+/**
+ * Online route habit model (spatial heat grid + Markov intersection transitions).
+ */
 class RouteLearner {
+  /**
+   * @param {import('./world.js').World} world
+   */
   constructor(world) {
     this.world = world;
     this.cw = Math.ceil(world.w / CELL);
@@ -602,6 +851,18 @@ class RouteLearner {
     return Math.exp((-LN2 * dSteps) / HALF_LIFE_STEPS);
   }
 
+  _assertNode(id, label) {
+    if (!Number.isInteger(id) || id < 0 || id >= this.nNodes) {
+      throw new RangeError(`RouteLearner: invalid ${label} node id ${id} (valid 0..${this.nNodes - 1})`);
+    }
+  }
+
+  /**
+   * Records a player position sample into the spatial heat grid.
+   * @param {number} x
+   * @param {number} y
+   * @param {number} step - Current simulation step counter.
+   */
   observePos(x, y, step) {
     const cx = clamp(Math.floor(x / CELL), 0, this.cw - 1);
     const cy = clamp(Math.floor(y / CELL), 0, this.ch - 1);
@@ -613,21 +874,35 @@ class RouteLearner {
     if (this.cell[k] > this.runningMaxCell) this.runningMaxCell = this.cell[k];
   }
 
+  /**
+   * Records a directed intersection transition from -> to.
+   * @param {number} from
+   * @param {number} to
+   * @param {number} step
+   */
   observeTransition(from, to, step) {
+    this._assertNode(from, 'from');
+    this._assertNode(to, 'to');
     if (from === to) return;
     if (!this.trans[from]) {
       this.trans[from] = new Float32Array(this.nNodes);
       this.transStep[from] = new Float64Array(this.nNodes).fill(-1);
     }
-    const row = this.trans[from], rowStep = this.transStep[from];
+    const row = this.trans[from];
+    const rowStep = this.transStep[from];
     const f = rowStep[to] < 0 ? 1 : this._decayFactor(step - rowStep[to]);
     row[to] = row[to] * f + 1;
     rowStep[to] = step;
     this.totalTransitions++;
   }
 
-  // row of next-node probabilities given the player just arrived at `from`
+  /**
+   * Returns sorted next-node probabilities from intersection `from`.
+   * @param {number} from
+   * @returns {Array<{node: number, p: number}>}
+   */
   predictNext(from) {
+    this._assertNode(from, 'from');
     const adj = this.world.nodes[from].adj;
     const row = this.trans[from];
     const out = [];
@@ -643,34 +918,50 @@ class RouteLearner {
     return out;
   }
 
-  // chain of k predicted nodes ahead (greedy, no immediate back-tracking)
+  /**
+   * Greedily chains up to k predicted intersections ahead without immediate backtracking.
+   * @param {number} from
+   * @param {number} k
+   * @returns {Array<{node: number, p: number}>}
+   */
   predictPath(from, k) {
+    this._assertNode(from, 'from');
     const path = [{ node: from, p: 1 }];
-    let cur = from, prev = -1;
+    let cur = from;
+    let prev = -1;
     for (let i = 0; i < k; i++) {
       const cand = this.predictNext(cur).filter(c => c.node !== prev);
       if (!cand.length) break;
       const best = cand[0];
       path.push({ node: best.node, p: best.p * path[path.length - 1].p });
-      prev = cur; cur = best.node;
+      prev = cur;
+      cur = best.node;
     }
     return path;
   }
 
-  // 0..1 how sure the model is about the player's habits overall.
-  // Two factors: how much it has seen (saturating with transition count),
-  // and how peaked the active rows are (weighted row sharpness).
+  /**
+   * Overall model confidence in [0, 1], combining observation volume with
+   * weighted transition-row sharpness.
+   * @returns {number}
+   */
   confidence() {
     const n = this.totalTransitions;
-    const see = 1 - Math.exp(-n / 60);
-    let wsum = 0, sharpSum = 0;
+    const see = 1 - Math.exp(-n / LEARNER_CONFIG.CONF_SATURATION);
+    let wsum = 0;
+    let sharpSum = 0;
     for (let a = 0; a < this.nNodes; a++) {
       const row = this.trans[a];
       if (!row) continue;
       const adj = this.world.nodes[a].adj;
       const deg = adj.length;
-      let sum = 0, max = 0;
-      for (const b of adj) { const v = row[b]; sum += v; if (v > max) max = v; }
+      let sum = 0;
+      let max = 0;
+      for (const b of adj) {
+        const v = row[b];
+        sum += v;
+        if (v > max) max = v;
+      }
       if (sum <= 0) continue;
       const maxP = max / sum;
       const sharp = deg > 1 ? (maxP - 1 / deg) / (1 - 1 / deg) : 0;
@@ -681,7 +972,12 @@ class RouteLearner {
     return clamp(see * (0.3 + 0.7 * sharp), 0, 1);
   }
 
-  // normalized heat at world coords (for the HUD heatmap + minimap overlay)
+  /**
+   * Normalized heat intensity in [0, 1] at world coordinates (x, y).
+   * @param {number} x
+   * @param {number} y
+   * @returns {number}
+   */
   heatAt(x, y) {
     if (this.runningMaxCell <= 0) return 0;
     const cx = clamp(Math.floor(x / CELL), 0, this.cw - 1);
@@ -689,19 +985,28 @@ class RouteLearner {
     return this.cell[cy * this.cw + cx] / this.runningMaxCell;
   }
 
-  // top-n hottest cells (cached externally by the UI; cheap enough at 936 cells)
+  /**
+   * Returns the top-n hottest grid cells sorted descending by normalized heat.
+   * @param {number} [n=24]
+   * @returns {Array<{cx: number, cy: number, v: number}>}
+   */
   topCells(n = 24) {
     const out = [];
     for (let cy = 0; cy < this.ch; cy++) {
       for (let cx = 0; cx < this.cw; cx++) {
         const v = this.cell[cy * this.cw + cx];
-        if (v > 0.05) out.push({ cx, cy, v: v / (this.runningMaxCell || 1) });
+        if (v > LEARNER_CONFIG.HEAT_VISIBLE_MIN) {
+          out.push({ cx, cy, v: v / (this.runningMaxCell || 1) });
+        }
       }
     }
     out.sort((a, b) => b.v - a.v);
     return out.slice(0, n);
   }
 
+  /**
+   * Returns compact summary telemetry for HUD and benchmarks.
+   */
   stats() {
     return {
       transitions: this.totalTransitions,
@@ -710,46 +1015,163 @@ class RouteLearner {
       confidence: this.confidence(),
     };
   }
+
+  /**
+   * Serializes the learner's sparse memory into a versioned JSON-safe object.
+   * Preserves exact Float32Array weights and step timestamps for bit-identical restore.
+   */
+  toJSON() {
+    const cells = [];
+    for (let k = 0; k < this.cell.length; k++) {
+      if (this.cell[k] > 0 || this.cellStep[k] >= 0) {
+        cells.push([k, this.cell[k], this.cellStep[k]]);
+      }
+    }
+    const transitions = [];
+    for (let from = 0; from < this.nNodes; from++) {
+      const row = this.trans[from];
+      if (!row) continue;
+      const rowStep = this.transStep[from];
+      const entries = [];
+      for (let to = 0; to < this.nNodes; to++) {
+        if (row[to] > 0 || rowStep[to] >= 0) {
+          entries.push([to, row[to], rowStep[to]]);
+        }
+      }
+      if (entries.length) transitions.push([from, entries]);
+    }
+    return {
+      version: LEARNER_CONFIG.SCHEMA_VERSION,
+      seed: this.world.seed,
+      cw: this.cw,
+      ch: this.ch,
+      nNodes: this.nNodes,
+      totalTransitions: this.totalTransitions,
+      totalCellObs: this.totalCellObs,
+      runningMaxCell: this.runningMaxCell,
+      cells,
+      transitions,
+    };
+  }
+
+  /**
+   * Reconstructs a RouteLearner from a serialized payload with strict validation.
+   * @param {import('./world.js').World} world
+   * @param {object} data
+   * @returns {RouteLearner}
+   */
+  static fromJSON(world, data) {
+    if (!data || typeof data !== 'object') {
+      throw new TypeError('RouteLearner.fromJSON requires a non-null object');
+    }
+    if (data.version !== LEARNER_CONFIG.SCHEMA_VERSION) {
+      throw new RangeError(`Unsupported RouteLearner schema version: ${data.version}`);
+    }
+    const learner = new RouteLearner(world);
+    if (data.cw !== learner.cw || data.ch !== learner.ch || data.nNodes !== learner.nNodes) {
+      throw new RangeError(
+        `RouteLearner geometry mismatch: expected (${learner.cw}x${learner.ch}, ${learner.nNodes} nodes), ` +
+        `got (${data.cw}x${data.ch}, ${data.nNodes} nodes)`,
+      );
+    }
+    if (!Array.isArray(data.cells) || !Array.isArray(data.transitions)) {
+      throw new TypeError('RouteLearner.fromJSON: cells and transitions must be arrays');
+    }
+    learner.totalTransitions = Number(data.totalTransitions) || 0;
+    learner.totalCellObs = Number(data.totalCellObs) || 0;
+    learner.runningMaxCell = Number(data.runningMaxCell) || 0;
+
+    for (const entry of data.cells) {
+      if (!Array.isArray(entry) || entry.length !== 3) {
+        throw new TypeError('RouteLearner.fromJSON: malformed cell entry');
+      }
+      const [k, val, step] = entry;
+      if (!Number.isInteger(k) || k < 0 || k >= learner.cell.length || !Number.isFinite(val) || val < 0) {
+        throw new RangeError(`RouteLearner.fromJSON: invalid cell entry [${k}, ${val}]`);
+      }
+      learner.cell[k] = val;
+      learner.cellStep[k] = step;
+    }
+
+    for (const rowSpec of data.transitions) {
+      if (!Array.isArray(rowSpec) || rowSpec.length !== 2 || !Array.isArray(rowSpec[1])) {
+        throw new TypeError('RouteLearner.fromJSON: malformed transition row');
+      }
+      const [from, entries] = rowSpec;
+      learner._assertNode(from, 'from');
+      const row = new Float32Array(learner.nNodes);
+      const rowStep = new Float64Array(learner.nNodes).fill(-1);
+      for (const e of entries) {
+        if (!Array.isArray(e) || e.length !== 3) {
+          throw new TypeError('RouteLearner.fromJSON: malformed transition entry');
+        }
+        const [to, val, step] = e;
+        learner._assertNode(to, 'to');
+        if (!Number.isFinite(val) || val < 0) {
+          throw new RangeError(`RouteLearner.fromJSON: invalid transition weight ${val}`);
+        }
+        row[to] = val;
+        rowStep[to] = step;
+      }
+      learner.trans[from] = row;
+      learner.transStep[from] = rowStep;
+    }
+    return learner;
+  }
 }
 
 // ==================== src/ai/dispatcher.js ====================
 // dispatcher.js — the police chief. Decides WHERE to place interception
-// units (and roadblocks) ahead of the player's predicted route.
+// units and roadblocks ahead of the player's predicted route.
 //
-// learning=true : uses the RouteLearner's predicted path. Early on (low
-//                 confidence) it guesses like everyone else; as confidence
-//                 grows it places ambushes on the player's *likely* route.
-// learning=false: the control condition — always picks a random node within
-//                 a fixed radius of the player. Used by the benchmark to
-//                 prove the learning actually helps (or honestly show it
-//                 does not).
+// learning=true : reads RouteLearner.predictPath(). Below MIN_CONF it guesses
+//                 from adjacent nodes; once confident it dispatches ambushes
+//                 to the predicted chain's far end and roadblocks on approach.
+// learning=false: control condition — selects a random node within Manhattan
+//                 radius RANDOM_RADIUS (same force budget, zero memory).
 
-const DISPATCH_TUNING = {
-  COOLDOWN: 7,          // seconds between placement attempts
-  AHEAD: 3,             // prediction depth (intersections)
-  HIT_R: 140,           // ambush "success" radius (matches a car's natural corner-cut)
-  WINDOW: 12,           // seconds for the player to pass the predicted node
-  MIN_CONF: 0.15,       // below this the learning chief guesses
-  BLOCK_CONF: 0.55,     // confidence needed to also drop a roadblock
-  RANDOM_RADIUS: 4,     // static chief: manhattan radius of candidate nodes
-};
+const DISPATCH_TUNING = Object.freeze({
+  COOLDOWN: 7,           // seconds between placement attempts
+  FIRST_ATTEMPT_AT: 3,   // seconds of heat before first dispatch
+  AHEAD: 3,              // prediction depth (intersections)
+  HIT_R: 140,            // ambush "hit" radius (matches corner-cutting)
+  WINDOW: 12,            // seconds for the player to pass the predicted node
+  MIN_SETUP_DIST: 220,   // minimum distance from player to allow ambush setup
+  MIN_CONF: 0.15,        // below this the learning chief guesses
+  BLOCK_CONF: 0.55,      // confidence threshold to also place a roadblock
+  BARRIER_CHANCE: 0.6,   // probability of placing a roadblock when confident
+  BARRIER_TTL: 20,       // seconds before a roadblock clears
+  RANDOM_RADIUS: 4,      // static chief: Manhattan radius of candidate nodes
+});
 
+const CITY_ROADBLOCK_W = 64; // spans most of one road width
+
+/**
+ * Police tactical dispatcher: converts learner predictions into ambush orders.
+ */
 class Dispatcher {
+  /**
+   * @param {import('../sim/world.js').World} world
+   * @param {import('../sim/learner.js').RouteLearner} learner
+   * @param {{learning?: boolean, cooldown?: number}} [opts]
+   */
   constructor(world, learner, opts = {}) {
     this.world = world;
     this.learner = learner;
     this.learning = opts.learning !== false;
     this.cooldown = opts.cooldown ?? DISPATCH_TUNING.COOLDOWN;
-    this.nextAt = 3; // first attempt after 3 s of heat
-    this.lastPlan = null; // [{x, y, p}] for the HUD to draw
-    this.rng = opts.rng || null; // game injects its own rng each episode
+    this.nextAt = DISPATCH_TUNING.FIRST_ATTEMPT_AT;
+    this.lastPlan = null; // [{x, y, p}] read by renderer for live HUD overlay
   }
 
-  update(game, dt) {
-    this.t = game.time;
+  /**
+   * Checks cooldown and issues an interception order when heat is active.
+   * @param {import('../sim/game.js').Game} game
+   */
+  update(game) {
     if (game.heat < 1 || game.state !== 'drive') return;
-    if (this.t < this.nextAt) return;
-    this.nextAt = this.t + this.cooldown;
+    if (game.time < this.nextAt) return;
+    this.nextAt = game.time + this.cooldown;
     this._place(game);
   }
 
@@ -758,7 +1180,6 @@ class Dispatcher {
     const from = w.nearestNode(game.player.x, game.player.y);
     const conf = this.learner.confidence();
     if (!this.learning || conf < DISPATCH_TUNING.MIN_CONF) {
-      // no usable habit data yet: pick a neighbor of the player's node
       const adj = w.nodes[from].adj;
       return { node: adj[game.rng.int(0, adj.length - 1)], conf, path: null };
     }
@@ -771,8 +1192,8 @@ class Dispatcher {
     const w = this.world;
     const from = w.nearestNode(game.player.x, game.player.y);
     const R = DISPATCH_TUNING.RANDOM_RADIUS;
-    const gi = (id) => [id % (w.gw + 1), Math.floor(id / (w.gw + 1))];
-    const [ci, cj] = gi(from);
+    const ci = from % (w.gw + 1);
+    const cj = Math.floor(from / (w.gw + 1));
     const cands = [];
     for (let j = Math.max(0, cj - R); j <= Math.min(w.gh, cj + R); j++) {
       for (let i = Math.max(0, ci - R); i <= Math.min(w.gw, ci + R); i++) {
@@ -788,18 +1209,18 @@ class Dispatcher {
     const w = this.world;
     const pick = this.learning ? this._pickPredicted(game) : this._pickStatic(game);
     const node = w.nodes[pick.node];
-    const dx = node.x - game.player.x, dy = node.y - game.player.y;
-    if (Math.hypot(dx, dy) < 220) return; // too close: no time to set up
-    // already covered by an active ambush: units are en route, don't stack
+    const dx = node.x - game.player.x;
+    const dy = node.y - game.player.y;
+    if (Math.hypot(dx, dy) < DISPATCH_TUNING.MIN_SETUP_DIST) return;
+
     const activeRecords = new Set(game.ambushes.filter(a => !a.expired).map(a => a.node));
     if (activeRecords.has(pick.node)) return;
 
-    // find an executing unit: prefer a free ambush unit, then redirect the
-    // farthest chaser (dispatch order — keeps the force size unchanged),
-    // and only spawn a fresh unit when below the force cap.
+    // Executing unit priority: idle ambush unit -> farthest chaser -> fresh spawn under cap.
     let unit = game.police.find(pc => pc.mode === 'ambush' && !activeRecords.has(pc.targetNode));
     if (!unit) {
-      let best = null, bestD = -1;
+      let best = null;
+      let bestD = -1;
       for (const pc of game.police) {
         if (pc.mode !== 'chase') continue;
         const d = Math.hypot(pc.x - game.player.x, pc.y - game.player.y);
@@ -810,7 +1231,7 @@ class Dispatcher {
     if (!unit && game.police.length < game.policeCap + 1) {
       const from = w.nearestNode(node.x, node.y);
       const adj = w.nodes[from].adj;
-      const app = adj[game.rng.int(0, adj.length - 1)]; // approach node
+      const app = adj[game.rng.int(0, adj.length - 1)];
       const p = w.lanePoint(app, from, 0.85);
       unit = game.spawnPolice(p.x, p.y, Math.atan2(p.uy, p.ux), 'ambush', pick.node);
     }
@@ -820,26 +1241,38 @@ class Dispatcher {
       unit.lightsOn = false;
       unit.siren = false;
       game.ambushes.push({
-        node: pick.node, x: node.x, y: node.y,
-        placedAt: game.time, hit: false, expired: false, byLearning: this.learning,
+        node: pick.node,
+        x: node.x,
+        y: node.y,
+        placedAt: game.time,
+        hit: false,
+        expired: false,
+        byLearning: this.learning,
       });
     }
 
-    // roadblock on the predicted approach edge once the chief is confident
-    if (this.learning && pick.conf >= DISPATCH_TUNING.BLOCK_CONF && pick.path && pick.path.length >= 2 && game.rng.chance(0.6)) {
+    // Roadblock on the predicted approach edge once confidence exceeds threshold.
+    if (
+      this.learning &&
+      pick.conf >= DISPATCH_TUNING.BLOCK_CONF &&
+      pick.path &&
+      pick.path.length >= 2 &&
+      game.rng.chance(DISPATCH_TUNING.BARRIER_CHANCE)
+    ) {
       const b = pick.path[pick.path.length - 2].node;
       const t = pick.path[pick.path.length - 1].node;
-      const A = w.nodes[b], B = w.nodes[t];
+      const A = w.nodes[b];
+      const B = w.nodes[t];
       const alongX = Math.abs(B.x - A.x) > Math.abs(B.y - A.y);
       game.barriers.push({
-        x: B.x, y: B.y,
+        x: B.x,
+        y: B.y,
         w: alongX ? 10 : CITY_ROADBLOCK_W,
         h: alongX ? CITY_ROADBLOCK_W : 10,
         bornAt: game.time,
       });
     }
 
-    // HUD plan preview (learned route hypothesis)
     if (pick.path) {
       this.lastPlan = pick.path.map(pt => ({ x: w.nodes[pt.node].x, y: w.nodes[pt.node].y, p: pt.p }));
     } else {
@@ -848,21 +1281,41 @@ class Dispatcher {
   }
 }
 
-const CITY_ROADBLOCK_W = 64; // spans most of one road width
-
 // ==================== src/sim/police.js ====================
-// police.js — police car AI (steering/decision layer on top of Car physics).
+// police.js — police vehicle steering/decision layer on top of Car physics.
 // Modes:
-//   chase  : pursue the player (with velocity lead, powerslides on sharp turns)
-//   ambush : drive to the dispatched interception node and wait hidden with
-//            lights off until the player closes in, then lights-on chase.
-//   patrol : slow roadside patrol once heat cools down.
+//   chase  : pursue the player with velocity lead and powerslides on sharp turns.
+//   ambush : drive to the dispatched interception node and wait dark (lights off)
+//            until the player closes within trigger distance, then chase.
+//   patrol : low-profile follow once heat cools down.
 // Pure sim: no DOM, no randomness (stuck recovery is timer-based).
 
 
 
 
+const POLICE_TUNING = Object.freeze({
+  AMBUSH_TRIGGER_DIST: 300,
+  AMBUSH_ARRIVE_DIST: 55,
+  AMBUSH_HOLD_DIST: 70,
+  CHASE_LEAD_S: 0.45,
+  SIREN_RANGE: 700,
+  STEER_GAIN: 2.4,
+  STUCK_SPEED: 16,
+  STUCK_TIME: 1.4,
+  RECOVER_TIME: 1.0,
+});
+
+/**
+ * Police cruiser controlled by deterministic tactical modes.
+ */
 class PoliceCar extends Car {
+  /**
+   * @param {number} x
+   * @param {number} y
+   * @param {number} heading
+   * @param {'chase'|'ambush'|'patrol'} [mode='chase']
+   * @param {number|null} [targetNode=null]
+   */
   constructor(x, y, heading, mode = 'chase', targetNode = null) {
     super(x, y, heading);
     this.mode = mode;
@@ -871,60 +1324,77 @@ class PoliceCar extends Car {
     this.recoverT = 0;
     this.lightsOn = mode === 'chase';
     this.siren = mode === 'chase';
-    this.blink = 0; // lightbar phase
+    this.blink = 0;
   }
 
+  /**
+   * Steps police steering AI and underlying Car physics.
+   * @param {number} dt
+   * @param {import('./game.js').Game} game
+   */
   step(dt, game) {
+    const T = POLICE_TUNING;
     this.blink += dt;
     const p = game.player;
-    let tx = p.x, ty = p.y;
+    let tx = p.x;
+    let ty = p.y;
 
     if (this.mode === 'ambush' && this.targetNode != null) {
       const n = game.world.nodes[this.targetNode];
       const dNode = dist(this.x, this.y, n.x, n.y);
       const dPlayer = dist(this.x, this.y, p.x, p.y);
-      if (dPlayer > 300 && dNode > 55) {
-        // set up at the node, lights off
-        tx = n.x; ty = n.y;
-        this.lightsOn = false; this.siren = false;
+      if (dPlayer > T.AMBUSH_TRIGGER_DIST && dNode > T.AMBUSH_ARRIVE_DIST) {
+        tx = n.x;
+        ty = n.y;
+        this.lightsOn = false;
+        this.siren = false;
       } else {
         this.mode = 'chase';
       }
     }
     if (this.mode === 'chase') {
-      // lead the target a little
-      tx = p.x + p.vx * 0.45; ty = p.y + p.vy * 0.45;
+      tx = p.x + p.vx * T.CHASE_LEAD_S;
+      ty = p.y + p.vy * T.CHASE_LEAD_S;
       const d = dist(this.x, this.y, p.x, p.y);
       this.lightsOn = true;
-      this.siren = d < 700;
+      this.siren = d < T.SIREN_RANGE;
     }
     if (this.mode === 'patrol') {
-      // lazy follow of the player's general area, lights off
-      tx = p.x; ty = p.y;
-      this.lightsOn = false; this.siren = false;
+      tx = p.x;
+      ty = p.y;
+      this.lightsOn = false;
+      this.siren = false;
     }
 
     const desired = Math.atan2(ty - this.y, tx - this.x);
     const dAng = angDiff(this.h, desired);
 
     const c = { throttle: 0, brake: 0, steer: 0, handbrake: 0 };
-    c.steer = clamp(dAng * 2.4, -1, 1);
+    c.steer = clamp(dAng * T.STEER_GAIN, -1, 1);
     const speed = this.speed;
     if (this.recoverT > 0) {
-      // reverse out of a wall kiss
       this.recoverT -= dt;
-      c.throttle = 0; c.brake = 1; c.steer = -c.steer;
-    } else if (this.mode === 'ambush' && this.lightsOn === false && dist(this.x, this.y, tx, ty) < 70) {
-      c.throttle = 0; c.brake = 0.4; // holding position
+      c.throttle = 0;
+      c.brake = 1;
+      c.steer = -c.steer;
+    } else if (this.mode === 'ambush' && !this.lightsOn && dist(this.x, this.y, tx, ty) < T.AMBUSH_HOLD_DIST) {
+      c.throttle = 0;
+      c.brake = 0.4;
     } else {
       c.throttle = Math.abs(dAng) < 1.15 ? 1 : 0.45;
-      if (Math.abs(dAng) > 2.2 && speed > 130) { c.brake = 0.85; c.throttle = 0; }
+      if (Math.abs(dAng) > 2.2 && speed > 130) {
+        c.brake = 0.85;
+        c.throttle = 0;
+      }
       c.handbrake = Math.abs(dAng) > 0.85 && speed > 210 ? 1 : 0;
     }
 
-    // stuck detection (timer-based, deterministic)
-    if (speed < 16 && c.throttle > 0.4) this.stuckT += dt; else this.stuckT = 0;
-    if (this.stuckT > 1.4) { this.recoverT = 1.0; this.stuckT = 0; }
+    if (speed < T.STUCK_SPEED && c.throttle > 0.4) this.stuckT += dt;
+    else this.stuckT = 0;
+    if (this.stuckT > T.STUCK_TIME) {
+      this.recoverT = T.RECOVER_TIME;
+      this.stuckT = 0;
+    }
 
     const events = super.step(dt, c, game.world);
     for (const e of events) if (e.type === 'crash') e.by = 'police';
@@ -933,17 +1403,18 @@ class PoliceCar extends Car {
 }
 
 // ==================== src/sim/missions.js ====================
-// missions.js — contract jobs: deliveries, fares and checkpoint runs.
-// A mission is pure data + update(game, dt); Game owns spawning the next one.
-// Mission markers sit on road nodes; pickups require a brief stop.
+// missions.js — contract jobs: deliveries, fares, and checkpoint runs.
+// Pure data + pure update(game, mission, dt); Game owns mission lifecycle.
+// Markers sit on road intersections; pickups require a brief low-speed dwell.
 
 
 
-const M = {
+const M = Object.freeze({
   MARKER_R: 46,
   STOP_SPEED: 60,
   DWELL: 0.5,
-};
+  PICKUP_BONUS_S: 4,
+});
 
 function pickNodeAtDistance(world, rng, x, y, dMin, dMax, avoid) {
   for (let tries = 0; tries < 60; tries++) {
@@ -957,22 +1428,32 @@ function pickNodeAtDistance(world, rng, x, y, dMin, dMax, avoid) {
   return rng.int(0, world.nodes.length - 1);
 }
 
+/**
+ * Generates a deterministic contract mission relative to the player's position.
+ * @param {import('./world.js').World} world
+ * @param {import('../core/rng.js').Rng} rng
+ * @param {{x: number, y: number}} player
+ * @param {'delivery'|'fare'|'checkpoint'|null} [kind=null]
+ * @param {number} [index=0]
+ */
 function makeMission(world, rng, player, kind = null, index = 0) {
   const types = ['delivery', 'fare', 'checkpoint'];
-  kind = kind || types[rng.int(0, rng.next() < 0.45 ? 0 : types.length - 1)];
-  const from = world.nearestNode(player.x, player.y);
+  const chosenKind = kind || types[rng.int(0, rng.next() < 0.45 ? 0 : types.length - 1)];
   const a = pickNodeAtDistance(world, rng, player.x, player.y, 900, 2200, null);
   const A = world.nodes[a];
   const b = pickNodeAtDistance(world, rng, A.x, A.y, 900, 2600, a);
   const B = world.nodes[b];
 
-  const base = { kind, phase: 0, dwell: 0, index, done: false, failed: false, gatesDone: 0 };
-  if (kind === 'checkpoint') {
-    // gates: a -> b then two more hops beyond b
+  const base = { kind: chosenKind, phase: 0, dwell: 0, index, done: false, failed: false, gatesDone: 0 };
+  if (chosenKind === 'checkpoint') {
     const c = pickNodeAtDistance(world, rng, B.x, B.y, 700, 1600, a);
     const d = pickNodeAtDistance(world, rng, world.nodes[c].x, world.nodes[c].y, 700, 1600, b);
     base.gates = [a, b, c, d].map(id => ({ ...world.nodes[id] }));
-    const total = dist(player.x, player.y, A.x, A.y) + dist(A.x, A.y, B.x, B.y) + dist(B.x, B.y, world.nodes[c].x, world.nodes[c].y) + dist(world.nodes[c].x, world.nodes[c].y, world.nodes[d].x, world.nodes[d].y);
+    const total =
+      dist(player.x, player.y, A.x, A.y) +
+      dist(A.x, A.y, B.x, B.y) +
+      dist(B.x, B.y, world.nodes[c].x, world.nodes[c].y) +
+      dist(world.nodes[c].x, world.nodes[c].y, world.nodes[d].x, world.nodes[d].y);
     base.timeLimit = total / 205 + 6;
     base.reward = Math.round(120 + total * 0.06);
   } else {
@@ -986,12 +1467,22 @@ function makeMission(world, rng, player, kind = null, index = 0) {
   return base;
 }
 
-function missionTarget(m, player) {
+/**
+ * Returns the active waypoint target for a mission, or null if completed.
+ * @param {object} m
+ */
+function missionTarget(m) {
   if (m.kind === 'checkpoint') return m.gates[m.gatesDone] || null;
   return m.phase === 0 ? m.pickup : m.drop;
 }
 
-// returns array of event strings
+/**
+ * Advances mission timers and completion conditions by dt seconds.
+ * @param {import('./game.js').Game} game
+ * @param {object} m
+ * @param {number} dt
+ * @returns {string[]}
+ */
 function updateMission(game, m, dt) {
   const ev = [];
   const p = game.player;
@@ -1018,11 +1509,12 @@ function updateMission(game, m, dt) {
   const target = m.phase === 0 ? m.pickup : m.drop;
   const d = dist(p.x, p.y, target.x, target.y);
   if (m.phase === 0) {
-    if (d < M.MARKER_R && p.speed < M.STOP_SPEED) m.dwell += dt; else m.dwell = 0;
+    if (d < M.MARKER_R && p.speed < M.STOP_SPEED) m.dwell += dt;
+    else m.dwell = 0;
     if (m.dwell >= M.DWELL) {
       m.phase = 1;
       m.dwell = 0;
-      m.timeLeft += 4; // small bonus for the pickup
+      m.timeLeft += M.PICKUP_BONUS_S;
       ev.push('pickup');
     }
   } else if (d < M.MARKER_R) {
@@ -1035,11 +1527,11 @@ function updateMission(game, m, dt) {
 }
 
 // ==================== src/sim/game.js ====================
-// game.js — the deterministic fixed-step simulation orchestrator.
+// game.js — deterministic fixed-step simulation orchestrator.
 // Owns world, player, traffic, pedestrians, police, missions, heat,
-// the learner and the dispatcher. step(dt, controls) is the ONLY way state
-// changes; dt must be the fixed timestep so runs replay identically.
-// Pure sim: no DOM anywhere in this file.
+// the online RouteLearner, and the police Dispatcher.
+// Game.step(dt, controls) is the sole state mutation entry point.
+// Pure sim: zero DOM references, zero Math.random(), zero wall-clock timers.
 
 
 
@@ -1053,32 +1545,49 @@ function updateMission(game, m, dt) {
 
 const STEP = 1 / 60;
 
-const HEAT = {
+const HEAT = Object.freeze({
   TRAFFIC_HIT_SPEED: 140,
   TRAFFIC_HIT: 0.35,
   PED_HIT: 1.0,
   SPEED_NEAR_POLICE: 0.10,  // per second while >270 px/s within 260 px
   SPEEDING: 270,
-  DECAY: 0.012,             // per second, baseline
+  POLICE_SENSE_RANGE: 260,
+  DECAY: 0.012,             // per second baseline
+  MAX_HEAT: 6,
   BUST_RANGE: 26,
   BUST_RATE: 0.6,           // bust meter fill per second in contact
   BUST_DRAIN: 0.45,
   BUST_NEED: 1.0,
-};
+});
 
-const OBSERVE_EVERY = 6; // learner observes player position at 10 Hz
+const SIM_LIMITS = Object.freeze({
+  OBSERVE_EVERY: 6,         // learner observes player position at 10 Hz
+  MAX_POLICE_HARD: 8,
+  MAX_SKIDS: 500,
+  DESPAWN_DIST: 1800,
+  RECYCLE_EVERY: 120,
+  NEAR_MISS_DIST: 34,
+  NEAR_MISS_SPEED: 240,
+  NEAR_MISS_COOLDOWN: 2,
+  EPISODE_RNG_MIX: 0x9E3779B9,
+});
 
+/**
+ * Deterministic fixed-step simulation container for one episode.
+ */
 class Game {
   /**
-   * @param seed        world + dynamics seed (same seed => identical run)
-   * @param opts.learning   dispatcher uses the learner (default true)
-   * @param opts.learner  carry a learner over from a previous episode
+   * @param {number} seed - World + dynamics seed (same seed => identical run).
+   * @param {{learning?: boolean, episode?: number, learner?: RouteLearner}} [opts]
    */
   constructor(seed, opts = {}) {
+    if (typeof seed !== 'number' || !Number.isFinite(seed)) {
+      throw new TypeError(`Game seed must be a finite number, got ${seed}`);
+    }
     this.seed = seed >>> 0;
     this.episode = opts.episode || 0;
     this.world = new World(this.seed);
-    this.rng = new Rng((this.seed ^ (this.episode * 0x9E3779B9)) >>> 0);
+    this.rng = new Rng((this.seed ^ (this.episode * SIM_LIMITS.EPISODE_RNG_MIX)) >>> 0);
     this.learning = opts.learning !== false;
     this.learner = opts.learner || new RouteLearner(this.world);
     this.dispatcher = new Dispatcher(this.world, this.learner, { learning: this.learning });
@@ -1092,7 +1601,7 @@ class Game {
     this.barriers = [];
     this.ambushes = [];
     this.skids = [];          // sim data: recent tyre marks
-    this.crashFx = [];        // sim data: recent impact points (for fx)
+    this.crashFx = [];        // sim data: recent impact points
 
     this.time = 0;
     this.steps = 0;
@@ -1118,18 +1627,34 @@ class Game {
     this.lastNode = this.world.nearestNode(this.player.x, this.player.y);
     this.lastNearMissT = -9;
     this.predictedPath = null; // cached for HUD
-    this.obsTick = 0;
   }
 
+  /**
+   * Spawns a police unit up to the hard unit cap.
+   * @param {number} x
+   * @param {number} y
+   * @param {number} h
+   * @param {'chase'|'ambush'|'patrol'} mode
+   * @param {number|null} targetNode
+   * @returns {PoliceCar|null}
+   */
   spawnPolice(x, y, h, mode, targetNode) {
-    if (this.police.length >= 8) return null;
+    if (this.police.length >= SIM_LIMITS.MAX_POLICE_HARD) return null;
     const car = new PoliceCar(x, y, h, mode, targetNode);
     this.police.push(car);
     return car;
   }
 
-  // one fixed simulation step; returns event objects for audio/fx layers
+  /**
+   * Advances the entire simulation by one fixed step.
+   * @param {number} dt - Positive finite timestep (normally STEP = 1/60).
+   * @param {import('./car.js').CarControls} controls
+   * @returns {Array<string|{type: string, impact: number, by?: string}>}
+   */
   step(dt, controls) {
+    if (!(dt > 0) || !Number.isFinite(dt)) {
+      throw new RangeError(`Game.step requires finite dt > 0, got ${dt}`);
+    }
     const ev = [];
     this.time += dt;
     this.steps++;
@@ -1139,8 +1664,8 @@ class Game {
       this._stepLearner();
       this._stepHeat(dt, ev);
       this._stepPolice(dt, ev);
-      this._stepAmbushes(dt);
-      this._stepBarriers(dt, ev);
+      this._stepAmbushes();
+      this._stepBarriers(ev);
       this._stepMission(dt, ev);
     }
 
@@ -1149,8 +1674,9 @@ class Game {
     if (this.state === 'busted') {
       this.bustTimer += dt;
     }
-    // skid marks fade slowly; drop ancient ones
-    if (this.skids.length > 500) this.skids.splice(0, this.skids.length - 500);
+    if (this.skids.length > SIM_LIMITS.MAX_SKIDS) {
+      this.skids.splice(0, this.skids.length - SIM_LIMITS.MAX_SKIDS);
+    }
 
     return ev;
   }
@@ -1165,17 +1691,15 @@ class Game {
     this.stats.distance += this.player.speed * dt;
     this.stats.topSpeed = Math.max(this.stats.topSpeed, this.player.speed);
 
-    // drifting => tyre marks + event (audio/fx layers decide what to do)
     const drifting = Math.abs(this.player.vlat) > CAR_TUNING.SKID_SPEED && this.player.speed > 110;
     if (drifting) {
       ev.push('skid');
       this.skids.push({ x: this.player.x, y: this.player.y, h: this.player.h, born: this.time });
     }
 
-    // near miss: passing traffic fast within 34 px
-    if (this.time - this.lastNearMissT > 2) {
+    if (this.time - this.lastNearMissT > SIM_LIMITS.NEAR_MISS_COOLDOWN) {
       for (const t of this.traffic) {
-        if (dist(t.x, t.y, this.player.x, this.player.y) < 34 && this.player.speed > 240) {
+        if (dist(t.x, t.y, this.player.x, this.player.y) < SIM_LIMITS.NEAR_MISS_DIST && this.player.speed > SIM_LIMITS.NEAR_MISS_SPEED) {
           this.stats.nearMisses++;
           this.lastNearMissT = this.time;
           ev.push('near_miss');
@@ -1186,35 +1710,34 @@ class Game {
   }
 
   _stepLearner() {
-    if (this.steps % OBSERVE_EVERY === 0) {
+    if (this.steps % SIM_LIMITS.OBSERVE_EVERY === 0) {
       this.learner.observePos(this.player.x, this.player.y, this.steps);
     }
     const cur = this.world.nearestNode(this.player.x, this.player.y);
     if (cur !== this.lastNode) {
       this.learner.observeTransition(this.lastNode, cur, this.steps);
       this.lastNode = cur;
-      this.predictedPath = null; // invalidate HUD cache
+      this.predictedPath = null;
     }
   }
 
   _stepHeat(dt, ev) {
     const p = this.player;
-    // speeding past police
     let policeNear = false;
     for (const pc of this.police) {
-      if (dist(pc.x, pc.y, p.x, p.y) < 260) { policeNear = true; break; }
+      if (dist(pc.x, pc.y, p.x, p.y) < HEAT.POLICE_SENSE_RANGE) {
+        policeNear = true;
+        break;
+      }
     }
     if (policeNear && p.speed > HEAT.SPEEDING) {
       this.heat += HEAT.SPEED_NEAR_POLICE * dt;
       this.stats.timeOverHeat += dt;
     }
-    this.heat = Math.max(0, this.heat - HEAT.DECAY * dt);
-    this.heat = Math.min(this.heat, 6);
+    this.heat = clamp(this.heat - HEAT.DECAY * dt, 0, HEAT.MAX_HEAT);
     this.policeCap = this.heat >= 1 ? Math.min(1 + Math.floor(this.heat), 6) : 0;
 
-    // maintain patrol/chase units
     if (this.police.length < this.policeCap) {
-      // spawn out of sight: a lane point 700-1000 px away
       for (let tries = 0; tries < 24; tries++) {
         const pt = this.world.randomLanePoint(this.rng);
         const d = dist(pt.x, pt.y, p.x, p.y);
@@ -1224,7 +1747,6 @@ class Game {
         }
       }
     }
-    // heat cools down -> units stand down to patrol
     if (this.heat < 0.6) {
       for (const pc of this.police) if (pc.mode === 'chase') pc.mode = 'patrol';
     } else if (this.heat >= 1) {
@@ -1235,12 +1757,14 @@ class Game {
       if (idx >= 0) this.police.splice(idx, 1);
     }
 
-    this.dispatcher.update(this, dt);
+    this.dispatcher.update(this);
 
-    // bust contact
     let contact = false;
     for (const pc of this.police) {
-      if (dist(pc.x, pc.y, p.x, p.y) < HEAT.BUST_RANGE) { contact = true; break; }
+      if (dist(pc.x, pc.y, p.x, p.y) < HEAT.BUST_RANGE) {
+        contact = true;
+        break;
+      }
     }
     if (contact) {
       this.bustMeter += HEAT.BUST_RATE * dt;
@@ -1264,34 +1788,38 @@ class Game {
     }
   }
 
-  _stepAmbushes(dt) {
+  _stepAmbushes() {
     let dirty = false;
     for (const a of this.ambushes) {
       if (a.expired) continue;
       const d = dist(this.player.x, this.player.y, a.x, a.y);
       if (d < DISPATCH_TUNING.HIT_R) a.hit = true;
-      if (this.time - a.placedAt > 12) { a.expired = true; dirty = true; }
+      if (this.time - a.placedAt > DISPATCH_TUNING.WINDOW) {
+        a.expired = true;
+        dirty = true;
+      }
     }
-    // recycle units whose ambush expired or that fell hopelessly behind
-    if (this.steps % 120 === 0 || dirty) {
+    if (this.steps % SIM_LIMITS.RECYCLE_EVERY === 0 || dirty) {
       for (let i = this.police.length - 1; i >= 0; i--) {
         const pc = this.police[i];
         if (pc.mode === 'ambush') {
           const stillActive = this.ambushes.some(a => !a.expired && a.node === pc.targetNode);
           if (!stillActive) this.police.splice(i, 1);
-        } else if (dist(pc.x, pc.y, this.player.x, this.player.y) > 1800) {
+        } else if (dist(pc.x, pc.y, this.player.x, this.player.y) > SIM_LIMITS.DESPAWN_DIST) {
           this.police.splice(i, 1);
         }
       }
     }
   }
 
-  _stepBarriers(dt, ev) {
+  _stepBarriers(ev) {
     const p = this.player;
     for (let i = this.barriers.length - 1; i >= 0; i--) {
       const b = this.barriers[i];
-      if (this.time - b.bornAt > 20) { this.barriers.splice(i, 1); continue; }
-      // circle (player) vs axis-aligned rect
+      if (this.time - b.bornAt > DISPATCH_TUNING.BARRIER_TTL) {
+        this.barriers.splice(i, 1);
+        continue;
+      }
       const cx = clamp(p.x, b.x - b.w / 2, b.x + b.w / 2);
       const cy = clamp(p.y, b.y - b.h / 2, b.y + b.h / 2);
       if (dist(p.x, p.y, cx, cy) < CAR_TUNING.RADIUS) {
@@ -1337,20 +1865,24 @@ class Game {
     }
   }
 
-  // HUD helpers (read-only views of sim state)
+  // ---- Read-only presentation & inspection views ----
+
+  /** Returns the active mission waypoint {x, y}, or null. */
   missionTargetPos() {
     if (!this.mission || this.mission.done || this.mission.failed) return null;
-    return missionTarget(this.mission, this.player);
+    return missionTarget(this.mission);
   }
 
+  /** Returns the cached predicted path for HUD rendering. */
   predictionForHud() {
     if (this.predictedPath) return this.predictedPath;
     const from = this.world.nearestNode(this.player.x, this.player.y);
-    const path = this.learner.predictPath(from, 3);
+    const path = this.learner.predictPath(from, DISPATCH_TUNING.AHEAD);
     this.predictedPath = path.map(pt => ({ x: this.world.nodes[pt.node].x, y: this.world.nodes[pt.node].y, p: pt.p }));
     return this.predictedPath;
   }
 
+  /** Returns a compact end-of-run summary object. */
   summary() {
     return {
       episode: this.episode,
@@ -1361,6 +1893,40 @@ class Game {
       topSpeedPx: Math.round(this.stats.topSpeed),
       busts: this.stats.busts,
       time: Math.round(this.time * 10) / 10,
+      learner: this.learner.stats(),
+    };
+  }
+
+  /**
+   * Returns a deterministic, JSON-serializable state snapshot for replay
+   * verification and telemetry inspection.
+   */
+  snapshot() {
+    return {
+      seed: this.seed,
+      episode: this.episode,
+      steps: this.steps,
+      time: this.time,
+      state: this.state,
+      heat: this.heat,
+      cash: this.cash,
+      bustMeter: this.bustMeter,
+      rngCalls: this.rng.calls,
+      player: {
+        x: this.player.x,
+        y: this.player.y,
+        h: this.player.h,
+        vx: this.player.vx,
+        vy: this.player.vy,
+      },
+      police: this.police.map(pc => ({
+        x: pc.x, y: pc.y, h: pc.h, mode: pc.mode, targetNode: pc.targetNode,
+      })),
+      ambushes: {
+        total: this.ambushes.length,
+        active: this.ambushes.filter(a => !a.expired).length,
+        hits: this.ambushes.filter(a => a.hit).length,
+      },
       learner: this.learner.stats(),
     };
   }
@@ -1537,15 +2103,20 @@ class Camera {
 }
 
 // ==================== src/render/city.js ====================
-// city.js — pre-renders the static city into offscreen tiles once at load,
-// then blits visible tiles per frame. Night-neon look: dark ground, glowing
-// district-coloured building edges, lit windows, lane markings, parks.
+// city.js — pre-renders the static city into 1024 px offscreen tiles once
+// on demand, then blits only visible tiles per frame.
+// Night-neon look: deep midnight ground, dark wet-asphalt corridors,
+// intersection stop-bars, glowing district-coloured building rims,
+// subtle rooftop details, lit windows, and parks.
 
 
 
 const TILE = 1024;
 
 class CityRenderer {
+  /**
+   * @param {import('../sim/world.js').World} world
+   */
   constructor(world) {
     this.world = world;
     this.tilesW = Math.ceil(world.w / TILE);
@@ -1573,53 +2144,72 @@ class CityRenderer {
     const world = this.world;
     const { half, spacing, gw, gh } = world;
 
-    // ground
-    ctx.fillStyle = '#0a0d17';
+    // deep midnight ground
+    ctx.fillStyle = '#090c16';
     ctx.fillRect(x0, y0, w, h);
 
-    // road corridors (full lines across the visible range)
-    ctx.fillStyle = '#131727';
-    for (let i = 0; i <= gw; i++) ctx.fillRect(half + i * spacing - half, y0, half * 2, h);
-    for (let j = 0; j <= gh; j++) ctx.fillRect(x0, half + j * spacing - half, w, half * 2);
-    ctx.fillRect(0, 0, world.w, world.h); // guard: outside is not drawn (clipped)
+    // road corridors (only paint roads, preserving block ground contrast)
+    ctx.fillStyle = '#131829';
+    for (let i = 0; i <= gw; i++) {
+      const rx = half + i * spacing - half;
+      if (rx + half * 2 >= x0 && rx <= x0 + w) {
+        ctx.fillRect(rx, Math.max(0, y0), half * 2, Math.min(world.h, y0 + h) - Math.max(0, y0));
+      }
+    }
+    for (let j = 0; j <= gh; j++) {
+      const ry = half + j * spacing - half;
+      if (ry + half * 2 >= y0 && ry <= y0 + h) {
+        ctx.fillRect(Math.max(0, x0), ry, Math.min(world.w, x0 + w) - Math.max(0, x0), half * 2);
+      }
+    }
 
     // lane centre dashes
-    ctx.strokeStyle = '#2b3557';
+    ctx.strokeStyle = '#2d385c';
     ctx.lineWidth = 2;
     ctx.setLineDash([26, 34]);
     ctx.beginPath();
     for (let i = 0; i <= gw; i++) {
       const x = half + i * spacing;
-      ctx.moveTo(x, y0); ctx.lineTo(x, y0 + h);
+      ctx.moveTo(x, y0);
+      ctx.lineTo(x, y0 + h);
     }
     for (let j = 0; j <= gh; j++) {
       const y = half + j * spacing;
-      ctx.moveTo(x0, y); ctx.lineTo(x0 + w, y);
+      ctx.moveTo(x0, y);
+      ctx.lineTo(x0 + w, y);
     }
     ctx.stroke();
     ctx.setLineDash([]);
 
     // road edge lines
-    ctx.strokeStyle = '#1c2440';
+    ctx.strokeStyle = '#1e2746';
     ctx.lineWidth = 3;
     ctx.beginPath();
     for (let i = 0; i <= gw; i++) {
       const x = half + i * spacing;
-      ctx.moveTo(x - half + 5, y0); ctx.lineTo(x - half + 5, y0 + h);
-      ctx.moveTo(x + half - 5, y0); ctx.lineTo(x + half - 5, y0 + h);
+      ctx.moveTo(x - half + 5, y0);
+      ctx.lineTo(x - half + 5, y0 + h);
+      ctx.moveTo(x + half - 5, y0);
+      ctx.lineTo(x + half - 5, y0 + h);
     }
     for (let j = 0; j <= gh; j++) {
       const y = half + j * spacing;
-      ctx.moveTo(x0, y - half + 5); ctx.lineTo(x0 + w, y - half + 5);
-      ctx.moveTo(x0, y + half - 5); ctx.lineTo(x0 + w, y + half - 5);
+      ctx.moveTo(x0, y - half + 5);
+      ctx.lineTo(x0 + w, y - half + 5);
+      ctx.moveTo(x0, y + half - 5);
+      ctx.lineTo(x0 + w, y + half - 5);
     }
     ctx.stroke();
 
-    // crosswalks at each intersection (4 stripes sets)
-    ctx.fillStyle = '#39456e';
+    // crosswalks + crisp stop bars at each intersection
+    ctx.fillStyle = '#3b4873';
     for (let i = 0; i <= gw; i++) {
       for (let j = 0; j <= gh; j++) {
-        const x = half + i * spacing, y = half + j * spacing;
+        const x = half + i * spacing;
+        const y = half + j * spacing;
+        if (x + half + 24 < x0 || x - half - 24 > x0 + w || y + half + 24 < y0 || y - half - 24 > y0 + h) {
+          continue;
+        }
         for (let k = -2; k <= 2; k++) {
           ctx.fillRect(x + k * 14 - 4, y - half - 16, 8, 12);
           ctx.fillRect(x + k * 14 - 4, y + half + 4, 8, 12);
@@ -1631,11 +2221,13 @@ class CityRenderer {
 
     // blocks: sidewalks + content
     for (const b of world.blocks) {
+      if (b.x + b.w + 16 < x0 || b.x - 16 > x0 + w || b.y + b.h + 16 < y0 || b.y - 16 > y0 + h) {
+        continue;
+      }
       const hue = this.hueFor(b);
-      // sidewalk strip
       ctx.fillStyle = '#161b2c';
       ctx.fillRect(b.x - 10, b.y - 10, b.w + 20, b.h + 20);
-      ctx.strokeStyle = '#232b45';
+      ctx.strokeStyle = '#242d48';
       ctx.lineWidth = 2;
       ctx.strokeRect(b.x - 10, b.y - 10, b.w + 20, b.h + 20);
 
@@ -1645,13 +2237,13 @@ class CityRenderer {
         if (b.pond) {
           const p = b.pond;
           const g = ctx.createRadialGradient(p.x, p.y, 4, p.x, p.y, p.r);
-          g.addColorStop(0, '#173a5e');
+          g.addColorStop(0, '#1a426b');
           g.addColorStop(1, '#0d2440');
           ctx.fillStyle = g;
           ctx.beginPath();
           ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
           ctx.fill();
-          ctx.strokeStyle = '#2b5d8a';
+          ctx.strokeStyle = '#2f6899';
           ctx.stroke();
         }
         for (const t of b.trees) {
@@ -1659,7 +2251,7 @@ class CityRenderer {
           ctx.beginPath();
           ctx.arc(t.x, t.y, t.r, 0, Math.PI * 2);
           ctx.fill();
-          ctx.fillStyle = `hsla(${140 + t.tone * 40}, 45%, 35%, 0.7)`;
+          ctx.fillStyle = `hsla(${140 + t.tone * 40}, 45%, 36%, 0.72)`;
           ctx.beginPath();
           ctx.arc(t.x - t.r * 0.25, t.y - t.r * 0.25, t.r * 0.55, 0, Math.PI * 2);
           ctx.fill();
@@ -1667,45 +2259,53 @@ class CityRenderer {
       } else if (b.type === 'plaza') {
         ctx.fillStyle = '#12172a';
         ctx.fillRect(b.x, b.y, b.w, b.h);
-        ctx.strokeStyle = `hsla(${hue}, 80%, 55%, 0.25)`;
+        ctx.strokeStyle = `hsla(${hue}, 80%, 55%, 0.28)`;
         ctx.setLineDash([10, 14]);
         ctx.strokeRect(b.x + 8, b.y + 8, b.w - 16, b.h - 16);
         ctx.setLineDash([]);
         for (let k = 0; k < 4; k++) {
-          const px = b.x + 40 + (k % 2) * (b.w - 80), py = b.y + 40 + Math.floor(k / 2) * (b.h - 80);
+          const px = b.x + 40 + (k % 2) * (b.w - 80);
+          const py = b.y + 40 + Math.floor(k / 2) * (b.h - 80);
           ctx.fillStyle = '#1b2340';
           ctx.beginPath();
           ctx.arc(px, py, 12, 0, Math.PI * 2);
           ctx.fill();
-          ctx.fillStyle = `hsla(${hue}, 90%, 60%, 0.5)`;
+          ctx.fillStyle = `hsla(${hue}, 90%, 62%, 0.55)`;
           ctx.beginPath();
           ctx.arc(px, py, 5, 0, Math.PI * 2);
           ctx.fill();
         }
       } else {
         for (const bd of b.buildings) {
-          // roof
           const l = 14 + bd.tone * 22;
           ctx.fillStyle = `hsl(${hue}, 26%, ${l}%)`;
           ctx.fillRect(bd.x, bd.y, bd.w, bd.h);
-          // subtle roof inset
           ctx.fillStyle = `hsla(${hue}, 30%, ${l + 6}%, 0.5)`;
           ctx.fillRect(bd.x + 6, bd.y + 6, bd.w - 12, bd.h - 12);
-          // neon edge
-          ctx.strokeStyle = `hsla(${hue}, 95%, 60%, 0.85)`;
+          // subtle rooftop mechanical unit on larger buildings
+          if (bd.w > 90 && bd.h > 90) {
+            ctx.fillStyle = `hsla(${hue}, 18%, ${l - 4}%, 0.8)`;
+            ctx.fillRect(bd.x + bd.w - 28, bd.y + 12, 16, 12);
+          }
+          // neon rim glow
+          ctx.strokeStyle = `hsla(${hue}, 95%, 60%, 0.88)`;
           ctx.lineWidth = 2;
           ctx.shadowColor = `hsl(${hue}, 95%, 60%)`;
           ctx.shadowBlur = 10;
           ctx.strokeRect(bd.x + 1, bd.y + 1, bd.w - 2, bd.h - 2);
           ctx.shadowBlur = 0;
-          // windows: deterministic dot grid, some lit
+          // deterministic window grid
           if (bd.windows && bd.w > 60 && bd.h > 60) {
             let s = bd.seed;
-            const rnd = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; };
+            const rnd = () => {
+              s = (s * 1103515245 + 12345) & 0x7fffffff;
+              return s / 0x7fffffff;
+            };
             for (let wy = bd.y + 14; wy < bd.y + bd.h - 10; wy += 18) {
               for (let wx = bd.x + 14; wx < bd.x + bd.w - 10; wx += 18) {
                 const r = rnd();
-                ctx.fillStyle = r < 0.36 ? `hsla(${40 + rnd() * 20}, 90%, ${62 + rnd() * 18}%, ${0.5 + rnd() * 0.5})`
+                ctx.fillStyle = r < 0.36
+                  ? `hsla(${40 + rnd() * 20}, 90%, ${62 + rnd() * 18}%, ${0.5 + rnd() * 0.5})`
                   : 'rgba(180, 200, 255, 0.06)';
                 ctx.fillRect(wx, wy, 5, 7);
               }
@@ -1735,10 +2335,9 @@ class CityRenderer {
 }
 
 // ==================== src/render/actors.js ====================
-// actors.js — draws the dynamic entities: player/police/traffic cars,
-// pedestrians, skid marks, roadblock barriers and mission markers.
-
-
+// actors.js — draws dynamic entities: player/police/traffic vehicles,
+// pedestrians, tyre skids, roadblock barriers, mission markers, and
+// the police chief's live predicted interception route.
 
 function roundRect(ctx, x, y, w, h, r) {
   ctx.beginPath();
@@ -1752,7 +2351,14 @@ function roundRect(ctx, x, y, w, h, r) {
 
 // generic car painter in local space (heading along +x)
 function paintCar(ctx, opts) {
-  const { body, dark, glow, w, l, headlights, brake, lightbar, blink } = opts;
+  const { body, dark, glow, w, l, headlights, brake, lightbar, blink, underglow } = opts;
+  if (underglow) {
+    ctx.save();
+    ctx.fillStyle = underglow;
+    roundRect(ctx, -l / 2 - 4, -w / 2 - 4, l + 8, w + 8, 9);
+    ctx.fill();
+    ctx.restore();
+  }
   ctx.shadowColor = glow;
   ctx.shadowBlur = 12;
   ctx.fillStyle = body;
@@ -1769,30 +2375,30 @@ function paintCar(ctx, opts) {
   ctx.fillRect(-l * 0.30, w / 2 - 2, 9, 4);
   ctx.fillRect(l * 0.14, -w / 2 - 2, 9, 4);
   ctx.fillRect(l * 0.14, w / 2 - 2, 9, 4);
-  // tail lights / brake
+  // tail / brake lights
   ctx.fillStyle = brake ? '#ff3b3b' : '#7a1a1a';
   if (brake) { ctx.shadowColor = '#ff2222'; ctx.shadowBlur = 10; }
   ctx.fillRect(-l / 2 - 1, -w / 2 + 3, 3, 5);
   ctx.fillRect(-l / 2 - 1, w / 2 - 8, 3, 5);
   ctx.shadowBlur = 0;
-  // headlights
+  // headlights + beam cone
   if (headlights) {
     ctx.fillStyle = '#ffe9b0';
     ctx.fillRect(l / 2 - 2, -w / 2 + 3, 3, 5);
     ctx.fillRect(l / 2 - 2, w / 2 - 8, 3, 5);
-    const g = ctx.createLinearGradient(l / 2, 0, l / 2 + 130, 0);
-    g.addColorStop(0, 'rgba(255, 236, 170, 0.16)');
+    const g = ctx.createLinearGradient(l / 2, 0, l / 2 + 135, 0);
+    g.addColorStop(0, 'rgba(255, 236, 170, 0.18)');
     g.addColorStop(1, 'rgba(255, 236, 170, 0)');
     ctx.fillStyle = g;
     ctx.beginPath();
     ctx.moveTo(l / 2 - 2, -w / 2 + 2);
-    ctx.lineTo(l / 2 + 130, -46);
-    ctx.lineTo(l / 2 + 130, 46);
+    ctx.lineTo(l / 2 + 135, -46);
+    ctx.lineTo(l / 2 + 135, 46);
     ctx.lineTo(l / 2 - 2, w / 2 - 2);
     ctx.closePath();
     ctx.fill();
   }
-  // police light bar
+  // police lightbar
   if (lightbar) {
     const on = Math.floor(blink * 5) % 2 === 0;
     ctx.shadowBlur = 16;
@@ -1812,14 +2418,17 @@ function drawPlayer(ctx, cam, game) {
   ctx.translate(p.x, p.y);
   ctx.rotate(p.h);
   paintCar(ctx, {
-    body: '#18e0c8', dark: '#062a30', glow: '#12c9b4',
-    w: p.w, l: p.l,
+    body: '#18e0c8',
+    dark: '#062a30',
+    glow: '#12c9b4',
+    underglow: 'rgba(24, 224, 200, 0.16)',
+    w: p.w,
+    l: p.l,
     headlights: true,
     brake: p.vf < -2 || game.inputBrakeHint === true,
     lightbar: false,
   });
   ctx.restore();
-  // bust ring
   if (game.bustMeter > 0.05) {
     ctx.strokeStyle = `rgba(255, 70, 70, ${0.35 + 0.5 * game.bustMeter})`;
     ctx.lineWidth = 4;
@@ -1829,14 +2438,17 @@ function drawPlayer(ctx, cam, game) {
   }
 }
 
-function drawPolice(ctx, cam, cars, t) {
+function drawPolice(ctx, cam, cars) {
   for (const pc of cars) {
     ctx.save();
     ctx.translate(pc.x, pc.y);
     ctx.rotate(pc.h);
     paintCar(ctx, {
-      body: '#e8ecf4', dark: '#12233f', glow: pc.lightsOn ? '#8fb0ff' : '#5a6b8f',
-      w: pc.w + 1, l: pc.l + 2,
+      body: '#e8ecf4',
+      dark: '#12233f',
+      glow: pc.lightsOn ? '#8fb0ff' : '#5a6b8f',
+      w: pc.w + 1,
+      l: pc.l + 2,
       headlights: true,
       brake: pc.vf < -2,
       lightbar: pc.lightsOn,
@@ -1846,15 +2458,18 @@ function drawPolice(ctx, cam, cars, t) {
   }
 }
 
-function drawTraffic(ctx, cam, cars, world) {
+function drawTraffic(ctx, cam, cars) {
   for (const t of cars) {
     ctx.save();
     ctx.translate(t.x, t.y);
     ctx.rotate(t.h);
     const hue = t.hue;
     paintCar(ctx, {
-      body: `hsl(${hue}, 32%, 30%)`, dark: 'rgba(10,14,26,0.9)', glow: `hsla(${hue}, 80%, 55%, 0.5)`,
-      w: 20, l: 36,
+      body: `hsl(${hue}, 32%, 30%)`,
+      dark: 'rgba(10,14,26,0.9)',
+      glow: `hsla(${hue}, 80%, 55%, 0.5)`,
+      w: 20,
+      l: 36,
       headlights: true,
       brake: t.speed < 12,
       lightbar: false,
@@ -1918,8 +2533,7 @@ function drawBarriers(ctx, game, now) {
   }
 }
 
-// mission markers + the predicted-route overlay (the AI's plan, made visible)
-function drawMission(ctx, game, now, tFn) {
+function drawMission(ctx, game, now) {
   const m = game.mission;
   if (!m || m.done || m.failed) return;
   const target = game.missionTargetPos();
@@ -1947,7 +2561,7 @@ function drawPredictedRoute(ctx, game, dispatcher) {
   const plan = dispatcher.lastPlan;
   if (!plan || plan.length < 2) return;
   ctx.save();
-  ctx.strokeStyle = 'rgba(255, 60, 200, 0.75)';
+  ctx.strokeStyle = 'rgba(255, 60, 200, 0.78)';
   ctx.shadowColor = '#ff3cc8';
   ctx.shadowBlur = 10;
   ctx.lineWidth = 3;
@@ -1957,13 +2571,39 @@ function drawPredictedRoute(ctx, game, dispatcher) {
   for (let i = 1; i < plan.length; i++) ctx.lineTo(plan[i].x, plan[i].y);
   ctx.stroke();
   ctx.setLineDash([]);
-  // X marks the interception point
+
+  // directional midpoint chevrons along predicted segments
+  ctx.fillStyle = 'rgba(255, 110, 220, 0.85)';
+  for (let i = 0; i < plan.length - 1; i++) {
+    const mx = (plan[i].x + plan[i + 1].x) * 0.5;
+    const my = (plan[i].y + plan[i + 1].y) * 0.5;
+    const ang = Math.atan2(plan[i + 1].y - plan[i].y, plan[i + 1].x - plan[i].x);
+    ctx.save();
+    ctx.translate(mx, my);
+    ctx.rotate(ang);
+    ctx.beginPath();
+    ctx.moveTo(8, 0);
+    ctx.lineTo(-5, -6);
+    ctx.lineTo(-5, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // pulsing X reticle marks the planned ambush node
   const last = plan[plan.length - 1];
-  ctx.strokeStyle = 'rgba(255, 60, 90, 0.9)';
+  ctx.strokeStyle = 'rgba(255, 60, 90, 0.92)';
   ctx.lineWidth = 4;
   ctx.beginPath();
-  ctx.moveTo(last.x - 12, last.y - 12); ctx.lineTo(last.x + 12, last.y + 12);
-  ctx.moveTo(last.x + 12, last.y - 12); ctx.lineTo(last.x - 12, last.y + 12);
+  ctx.moveTo(last.x - 12, last.y - 12);
+  ctx.lineTo(last.x + 12, last.y + 12);
+  ctx.moveTo(last.x + 12, last.y - 12);
+  ctx.lineTo(last.x - 12, last.y + 12);
+  ctx.stroke();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(255, 60, 90, 0.45)';
+  ctx.beginPath();
+  ctx.arc(last.x, last.y, 20, 0, Math.PI * 2);
   ctx.stroke();
   ctx.restore();
 }
@@ -2031,9 +2671,16 @@ function drawVignette(ctx, vw, vh) {
 
 // ==================== src/render/minimap.js ====================
 // minimap.js — corner map: road grid, learned-route heat overlay, player,
-// police, mission target and active ambush nodes.
+// police, mission target, and active ambush nodes.
+
+
 
 class Minimap {
+  /**
+   * @param {import('../sim/world.js').World} world
+   * @param {HTMLCanvasElement} canvas
+   * @param {{showHeat?: boolean}} [opts]
+   */
   constructor(world, canvas, opts = {}) {
     this.world = world;
     this.cv = canvas;
@@ -2045,10 +2692,13 @@ class Minimap {
   }
 
   toMap(x, y) {
-    return [(x - this.world.w / 2) * this.scale + this.w / 2, (y - this.world.h / 2) * this.scale + this.h / 2];
+    return [
+      (x - this.world.w / 2) * this.scale + this.w / 2,
+      (y - this.world.h / 2) * this.scale + this.h / 2,
+    ];
   }
 
-  draw(game, learner, dispatcher) {
+  draw(game, learner) {
     const ctx = this.ctx;
     const { half, spacing, gw, gh } = this.world;
     ctx.clearRect(0, 0, this.w, this.h);
@@ -2073,19 +2723,19 @@ class Minimap {
 
     // learned-route heat overlay
     if (this.showHeat && learner && learner.runningMaxCell > 0) {
-      const cell = 160 * this.scale;
+      const cell = LEARNER_CELL * this.scale;
       for (let cy = 0; cy < learner.ch; cy++) {
         for (let cx = 0; cx < learner.cw; cx++) {
           const v = learner.cell[cy * learner.cw + cx] / learner.runningMaxCell;
           if (v < 0.06) continue;
-          const [x, y] = this.toMap(cx * 160, cy * 160);
+          const [x, y] = this.toMap(cx * LEARNER_CELL, cy * LEARNER_CELL);
           ctx.fillStyle = `hsla(${300 - v * 140}, 95%, 55%, ${0.12 + v * 0.5})`;
           ctx.fillRect(x - cell / 2, y - cell / 2, cell + 1, cell + 1);
         }
       }
     }
 
-    // ambush markers
+    // active ambush markers
     for (const a of game.ambushes) {
       if (a.expired) continue;
       const [x, y] = this.toMap(a.x, a.y);
@@ -2112,7 +2762,7 @@ class Minimap {
       ctx.fill();
     }
 
-    // player (triangle, heading up)
+    // player chevron
     const [px, py] = this.toMap(game.player.x, game.player.y);
     ctx.save();
     ctx.translate(px, py);
@@ -2250,11 +2900,15 @@ class AIPanel {
 
 // ==================== src/render/hud.js ====================
 // hud.js — DOM-based HUD: speed, cash, heat, mission banner + timer, toasts.
-// Updated at ~12 Hz from main loop. All strings via i18n.
+// Updated at ~12 Hz from main loop. All strings via i18n; strictly uses
+// textContent / DOM nodes (zero innerHTML) for XSS hygiene.
 
 
 
 class HUD {
+  /**
+   * @param {Document} root
+   */
   constructor(root) {
     this.speedEl = root.querySelector('#hud-speed');
     this.cashEl = root.querySelector('#hud-cash');
@@ -2264,7 +2918,14 @@ class HUD {
     this.timerBar = root.querySelector('#hud-timer-bar');
     this.toastsEl = root.querySelector('#hud-toasts');
     this.acc = 0;
-    this.toastTimers = [];
+
+    // Pre-build mission banner nodes to avoid innerHTML and per-frame DOM churn.
+    this._mKind = root.createElement('b');
+    this._mSep1 = root.createTextNode('');
+    this._mReward = root.createElement('span');
+    this._mReward.className = 'reward';
+    this.missionEl.textContent = '';
+    this.missionEl.append(this._mKind, this._mSep1, this._mReward);
   }
 
   toast(text, cls = 'toast-info') {
@@ -2300,17 +2961,23 @@ class HUD {
 
     const m = game.mission;
     if (m && !m.done && !m.failed) {
-      const kind = m.kind === 'checkpoint' ? `${t('missionCheckpoint')} ${m.gatesDone + 1}/${m.gates.length}`
-        : `${t('mission' + (m.kind === 'delivery' ? 'Delivery' : 'Fare'))}`;
-      const phase = m.kind === 'checkpoint' ? `${t('missionNextGate')} ${m.gatesDone + 1}`
+      const kind = m.kind === 'checkpoint'
+        ? `${t('missionCheckpoint')} ${m.gatesDone + 1}/${m.gates.length}`
+        : t('mission' + (m.kind === 'delivery' ? 'Delivery' : 'Fare'));
+      const phase = m.kind === 'checkpoint'
+        ? `${t('missionNextGate')} ${m.gatesDone + 1}`
         : m.phase === 0 ? t('missionPickup') : t('missionDropoff');
-      this.missionEl.innerHTML = `<b>${kind}</b> · ${phase} · <span class="reward">$${m.reward}</span>`;
+      this._mKind.textContent = kind;
+      this._mSep1.textContent = ` · ${phase} · `;
+      this._mReward.textContent = `$${m.reward}`;
       const frac = Math.max(0, Math.min(1, m.timeLeft / m.timeLimit));
       this.timerBar.style.width = `${frac * 100}%`;
       this.timerBar.style.background = frac < 0.25 ? '#ff5a5a' : '#ffd24a';
       this.timerEl.textContent = `${m.timeLeft.toFixed(1)}s`;
     } else {
-      this.missionEl.innerHTML = `<b>${t('toastNewMission')}</b>`;
+      this._mKind.textContent = t('toastNewMission');
+      this._mSep1.textContent = '';
+      this._mReward.textContent = '';
       this.timerBar.style.width = '0%';
       this.timerEl.textContent = '';
     }
@@ -2373,17 +3040,21 @@ class Screens {
 }
 
 // ==================== src/ui/input.js ====================
-// input.js — merges keyboard, gamepad and touch into one controls object
+// input.js — merges keyboard, gamepad, and touch into one CarControls object
 // {throttle, brake, steer, handbrake} that feeds Game.step(). Keyboard is the
 // canonical path for scripted capture (real key events).
 
 class InputController {
+  /**
+   * @param {Document} root
+   */
   constructor(root) {
     this.keys = Object.create(null);
     this.controls = { throttle: 0, brake: 0, steer: 0, handbrake: 0 };
     this.gamepadActive = false;
     this.touch = { steer: 0, throttle: 0, brake: 0, handbrake: 0, active: false };
     this.onAction = null; // (action: 'start'|'pause'|'mute'|'panel'|'lang') => void
+    this._prevPadStart = false;
 
     window.addEventListener('keydown', (e) => {
       if (e.repeat) return;
@@ -2438,12 +3109,12 @@ class InputController {
       const ax = gp.axes[0] || 0;
       const rt = gp.buttons[7] ? gp.buttons[7].value : 0;
       const lt = gp.buttons[6] ? gp.buttons[6].value : 0;
-      const a = gp.buttons[0] && gp.buttons[0].pressed;
-      const x = gp.buttons[2] && gp.buttons[2].pressed;
+      const a = Boolean(gp.buttons[0] && gp.buttons[0].pressed);
+      const startBtn = Boolean(gp.buttons[9] && gp.buttons[9].pressed);
       const dead = Math.abs(ax) > 0.18;
-      if (rt > 0.05 || lt > 0.05 || dead || a || x) {
+      if (rt > 0.05 || lt > 0.05 || dead || a || startBtn) {
         this.gamepadActive = true;
-        return { steer: dead ? ax : 0, throttle: rt, brake: lt, handbrake: a ? 1 : 0, gb: { a, x } };
+        return { steer: dead ? ax : 0, throttle: rt, brake: lt, handbrake: a ? 1 : 0, startBtn };
       }
     }
     return null;
@@ -2451,20 +3122,26 @@ class InputController {
 
   update() {
     const k = this.keys;
-    let steer = 0, throttle = 0, brake = 0, handbrake = 0;
-    if (k['KeyA'] || k['ArrowLeft']) steer -= 1;
-    if (k['KeyD'] || k['ArrowRight']) steer += 1;
-    if (k['KeyW'] || k['ArrowUp']) throttle = 1;
-    if (k['KeyS'] || k['ArrowDown']) brake = 1;
-    if (k['Space']) handbrake = 1;
+    let steer = 0;
+    let throttle = 0;
+    let brake = 0;
+    let handbrake = 0;
+    if (k.KeyA || k.ArrowLeft) steer -= 1;
+    if (k.KeyD || k.ArrowRight) steer += 1;
+    if (k.KeyW || k.ArrowUp) throttle = 1;
+    if (k.KeyS || k.ArrowDown) brake = 1;
+    if (k.Space) handbrake = 1;
 
     const gp = this.pollGamepad();
+    const padStart = Boolean(gp && gp.startBtn);
+    if (padStart && !this._prevPadStart) this._emit('start');
+    this._prevPadStart = padStart;
+
     if (gp) {
       if (gp.steer) steer = gp.steer;
       if (gp.throttle) throttle = Math.max(throttle, gp.throttle);
       if (gp.brake) brake = Math.max(brake, gp.brake);
       if (gp.handbrake) handbrake = 1;
-      if (gp.gb && gp.gb.a) this._padStart = true;
     }
 
     if (this.touch.active) {
@@ -2641,9 +3318,10 @@ class Synth {
 }
 
 // ==================== src/main.js ====================
-// main.js — bootstrap, fixed-step loop, event routing (sim -> fx/audio/hud).
-// The simulation advances ONLY in fixed STEP increments so runs are
-// reproducible; rendering is a pure read of the sim state.
+// main.js — browser bootstrap, fixed-step accumulator loop, and event routing
+// (sim -> fx / audio / HUD). The simulation advances strictly in fixed STEP
+// increments so runs are reproducible; rendering is a pure read of sim state.
+
 
 
 
@@ -2697,7 +3375,7 @@ function resize() {
 function newRun() {
   episode++;
   game = new Game(SEED, { learning: LEARNING, episode, learner: learner || undefined });
-  learner = game.learner; // same object comes back on later runs
+  learner = game.learner;
   if (!city || city.world !== game.world) {
     city = new CityRenderer(game.world);
     camera = new Camera(window.innerWidth, window.innerHeight);
@@ -2793,7 +3471,6 @@ function frame(now) {
     input.update();
   }
 
-  // audio state
   let sirenLevel = 0;
   for (const pc of game.police) {
     if (pc.siren) {
@@ -2801,12 +3478,12 @@ function frame(now) {
       sirenLevel = Math.max(sirenLevel, 1 - d / 700);
     }
   }
-  const drifting = Math.abs(game.player.vlat) > 110 && game.player.speed > 110;
+  const drifting = Math.abs(game.player.vlat) > CAR_TUNING.SKID_SPEED && game.player.speed > 110;
   synth.update(dt, { speed: state === 'drive' ? game.player.speed : 0, drifting, sirenLevel });
 
-  // camera & render
   camera.follow(game.player, dt);
-  const vw = window.innerWidth, vh = window.innerHeight;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
   ctx.save();
   ctx.fillStyle = '#070a14';
   ctx.fillRect(0, 0, vw, vh);
@@ -2817,18 +3494,17 @@ function frame(now) {
   drawBarriers(ctx, game, game.time);
   drawMission(ctx, game, now / 1000);
   drawPredictedRoute(ctx, game, game.dispatcher);
-  drawTraffic(ctx, camera, game.traffic, game.world);
+  drawTraffic(ctx, camera, game.traffic);
   drawPeds(ctx, camera, game.peds, now / 1000);
-  drawPolice(ctx, camera, game.police, now / 1000);
+  drawPolice(ctx, camera, game.police);
   drawPlayer(ctx, camera, game);
   particles.update(dt);
   particles.draw(ctx, camera);
   ctx.restore();
   drawVignette(ctx, vw, vh);
 
-  // HUD & panels
   hud.update(game, dt);
-  minimap.draw(game, learner, game.dispatcher);
+  minimap.draw(game, learner);
   panel.draw(game, learner, game.dispatcher, dt);
 }
 
@@ -2858,7 +3534,6 @@ input.onAction = (a) => {
   } else if (a === 'lang') toggleLang();
 };
 
-// boot
 screens = new Screens(root, { start: startGame, resume: togglePause, lang: toggleLang });
 resize();
 window.addEventListener('resize', resize);
@@ -2874,8 +3549,8 @@ panel = new AIPanel(root.getElementById('ai-panel'));
 screens.show('title');
 requestAnimationFrame(frame);
 
-// debug / capture hooks (used by the automated test bots; harmless in play)
-window.__npEventLog = []; // [{t, ev, speed, siren}] — mirrors synth/hud events
+// debug / capture hooks (used by automated smoke & capture scripts; harmless in play)
+window.__npEventLog = [];
 window.__NP = {
   seed: SEED,
   learning: LEARNING,

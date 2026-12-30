@@ -1,7 +1,14 @@
 // minimap.js — corner map: road grid, learned-route heat overlay, player,
-// police, mission target and active ambush nodes.
+// police, mission target, and active ambush nodes.
+
+import { LEARNER_CELL } from '../sim/learner.js';
 
 export class Minimap {
+  /**
+   * @param {import('../sim/world.js').World} world
+   * @param {HTMLCanvasElement} canvas
+   * @param {{showHeat?: boolean}} [opts]
+   */
   constructor(world, canvas, opts = {}) {
     this.world = world;
     this.cv = canvas;
@@ -13,10 +20,13 @@ export class Minimap {
   }
 
   toMap(x, y) {
-    return [(x - this.world.w / 2) * this.scale + this.w / 2, (y - this.world.h / 2) * this.scale + this.h / 2];
+    return [
+      (x - this.world.w / 2) * this.scale + this.w / 2,
+      (y - this.world.h / 2) * this.scale + this.h / 2,
+    ];
   }
 
-  draw(game, learner, dispatcher) {
+  draw(game, learner) {
     const ctx = this.ctx;
     const { half, spacing, gw, gh } = this.world;
     ctx.clearRect(0, 0, this.w, this.h);
@@ -41,19 +51,19 @@ export class Minimap {
 
     // learned-route heat overlay
     if (this.showHeat && learner && learner.runningMaxCell > 0) {
-      const cell = 160 * this.scale;
+      const cell = LEARNER_CELL * this.scale;
       for (let cy = 0; cy < learner.ch; cy++) {
         for (let cx = 0; cx < learner.cw; cx++) {
           const v = learner.cell[cy * learner.cw + cx] / learner.runningMaxCell;
           if (v < 0.06) continue;
-          const [x, y] = this.toMap(cx * 160, cy * 160);
+          const [x, y] = this.toMap(cx * LEARNER_CELL, cy * LEARNER_CELL);
           ctx.fillStyle = `hsla(${300 - v * 140}, 95%, 55%, ${0.12 + v * 0.5})`;
           ctx.fillRect(x - cell / 2, y - cell / 2, cell + 1, cell + 1);
         }
       }
     }
 
-    // ambush markers
+    // active ambush markers
     for (const a of game.ambushes) {
       if (a.expired) continue;
       const [x, y] = this.toMap(a.x, a.y);
@@ -80,7 +90,7 @@ export class Minimap {
       ctx.fill();
     }
 
-    // player (triangle, heading up)
+    // player chevron
     const [px, py] = this.toMap(game.player.x, game.player.y);
     ctx.save();
     ctx.translate(px, py);

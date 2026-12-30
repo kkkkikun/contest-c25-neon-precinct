@@ -1,14 +1,18 @@
-// input.js — merges keyboard, gamepad and touch into one controls object
+// input.js — merges keyboard, gamepad, and touch into one CarControls object
 // {throttle, brake, steer, handbrake} that feeds Game.step(). Keyboard is the
 // canonical path for scripted capture (real key events).
 
 export class InputController {
+  /**
+   * @param {Document} root
+   */
   constructor(root) {
     this.keys = Object.create(null);
     this.controls = { throttle: 0, brake: 0, steer: 0, handbrake: 0 };
     this.gamepadActive = false;
     this.touch = { steer: 0, throttle: 0, brake: 0, handbrake: 0, active: false };
     this.onAction = null; // (action: 'start'|'pause'|'mute'|'panel'|'lang') => void
+    this._prevPadStart = false;
 
     window.addEventListener('keydown', (e) => {
       if (e.repeat) return;
@@ -63,12 +67,12 @@ export class InputController {
       const ax = gp.axes[0] || 0;
       const rt = gp.buttons[7] ? gp.buttons[7].value : 0;
       const lt = gp.buttons[6] ? gp.buttons[6].value : 0;
-      const a = gp.buttons[0] && gp.buttons[0].pressed;
-      const x = gp.buttons[2] && gp.buttons[2].pressed;
+      const a = Boolean(gp.buttons[0] && gp.buttons[0].pressed);
+      const startBtn = Boolean(gp.buttons[9] && gp.buttons[9].pressed);
       const dead = Math.abs(ax) > 0.18;
-      if (rt > 0.05 || lt > 0.05 || dead || a || x) {
+      if (rt > 0.05 || lt > 0.05 || dead || a || startBtn) {
         this.gamepadActive = true;
-        return { steer: dead ? ax : 0, throttle: rt, brake: lt, handbrake: a ? 1 : 0, gb: { a, x } };
+        return { steer: dead ? ax : 0, throttle: rt, brake: lt, handbrake: a ? 1 : 0, startBtn };
       }
     }
     return null;
@@ -76,20 +80,26 @@ export class InputController {
 
   update() {
     const k = this.keys;
-    let steer = 0, throttle = 0, brake = 0, handbrake = 0;
-    if (k['KeyA'] || k['ArrowLeft']) steer -= 1;
-    if (k['KeyD'] || k['ArrowRight']) steer += 1;
-    if (k['KeyW'] || k['ArrowUp']) throttle = 1;
-    if (k['KeyS'] || k['ArrowDown']) brake = 1;
-    if (k['Space']) handbrake = 1;
+    let steer = 0;
+    let throttle = 0;
+    let brake = 0;
+    let handbrake = 0;
+    if (k.KeyA || k.ArrowLeft) steer -= 1;
+    if (k.KeyD || k.ArrowRight) steer += 1;
+    if (k.KeyW || k.ArrowUp) throttle = 1;
+    if (k.KeyS || k.ArrowDown) brake = 1;
+    if (k.Space) handbrake = 1;
 
     const gp = this.pollGamepad();
+    const padStart = Boolean(gp && gp.startBtn);
+    if (padStart && !this._prevPadStart) this._emit('start');
+    this._prevPadStart = padStart;
+
     if (gp) {
       if (gp.steer) steer = gp.steer;
       if (gp.throttle) throttle = Math.max(throttle, gp.throttle);
       if (gp.brake) brake = Math.max(brake, gp.brake);
       if (gp.handbrake) handbrake = 1;
-      if (gp.gb && gp.gb.a) this._padStart = true;
     }
 
     if (this.touch.active) {

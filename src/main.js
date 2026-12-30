@@ -1,8 +1,9 @@
-// main.js — bootstrap, fixed-step loop, event routing (sim -> fx/audio/hud).
-// The simulation advances ONLY in fixed STEP increments so runs are
-// reproducible; rendering is a pure read of the sim state.
+// main.js — browser bootstrap, fixed-step accumulator loop, and event routing
+// (sim -> fx / audio / HUD). The simulation advances strictly in fixed STEP
+// increments so runs are reproducible; rendering is a pure read of sim state.
 
 import { Game, STEP } from './sim/game.js';
+import { CAR_TUNING } from './sim/car.js';
 import { Camera } from './render/camera.js';
 import { CityRenderer } from './render/city.js';
 import { Particles, drawVignette } from './render/fx.js';
@@ -12,7 +13,16 @@ import { HUD } from './render/hud.js';
 import { Screens } from './ui/screens.js';
 import { InputController } from './ui/input.js';
 import { Synth } from './audio/synth.js';
-import { drawPlayer, drawPolice, drawTraffic, drawPeds, drawSkids, drawBarriers, drawMission, drawPredictedRoute } from './render/actors.js';
+import {
+  drawPlayer,
+  drawPolice,
+  drawTraffic,
+  drawPeds,
+  drawSkids,
+  drawBarriers,
+  drawMission,
+  drawPredictedRoute,
+} from './render/actors.js';
 import { setLang, getLang, t } from './ui/i18n.js';
 
 const params = new URLSearchParams(location.search);
@@ -54,7 +64,7 @@ function resize() {
 function newRun() {
   episode++;
   game = new Game(SEED, { learning: LEARNING, episode, learner: learner || undefined });
-  learner = game.learner; // same object comes back on later runs
+  learner = game.learner;
   if (!city || city.world !== game.world) {
     city = new CityRenderer(game.world);
     camera = new Camera(window.innerWidth, window.innerHeight);
@@ -150,7 +160,6 @@ function frame(now) {
     input.update();
   }
 
-  // audio state
   let sirenLevel = 0;
   for (const pc of game.police) {
     if (pc.siren) {
@@ -158,12 +167,12 @@ function frame(now) {
       sirenLevel = Math.max(sirenLevel, 1 - d / 700);
     }
   }
-  const drifting = Math.abs(game.player.vlat) > 110 && game.player.speed > 110;
+  const drifting = Math.abs(game.player.vlat) > CAR_TUNING.SKID_SPEED && game.player.speed > 110;
   synth.update(dt, { speed: state === 'drive' ? game.player.speed : 0, drifting, sirenLevel });
 
-  // camera & render
   camera.follow(game.player, dt);
-  const vw = window.innerWidth, vh = window.innerHeight;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
   ctx.save();
   ctx.fillStyle = '#070a14';
   ctx.fillRect(0, 0, vw, vh);
@@ -174,18 +183,17 @@ function frame(now) {
   drawBarriers(ctx, game, game.time);
   drawMission(ctx, game, now / 1000);
   drawPredictedRoute(ctx, game, game.dispatcher);
-  drawTraffic(ctx, camera, game.traffic, game.world);
+  drawTraffic(ctx, camera, game.traffic);
   drawPeds(ctx, camera, game.peds, now / 1000);
-  drawPolice(ctx, camera, game.police, now / 1000);
+  drawPolice(ctx, camera, game.police);
   drawPlayer(ctx, camera, game);
   particles.update(dt);
   particles.draw(ctx, camera);
   ctx.restore();
   drawVignette(ctx, vw, vh);
 
-  // HUD & panels
   hud.update(game, dt);
-  minimap.draw(game, learner, game.dispatcher);
+  minimap.draw(game, learner);
   panel.draw(game, learner, game.dispatcher, dt);
 }
 
@@ -215,7 +223,6 @@ input.onAction = (a) => {
   } else if (a === 'lang') toggleLang();
 };
 
-// boot
 screens = new Screens(root, { start: startGame, resume: togglePause, lang: toggleLang });
 resize();
 window.addEventListener('resize', resize);
@@ -231,8 +238,8 @@ panel = new AIPanel(root.getElementById('ai-panel'));
 screens.show('title');
 requestAnimationFrame(frame);
 
-// debug / capture hooks (used by the automated test bots; harmless in play)
-window.__npEventLog = []; // [{t, ev, speed, siren}] — mirrors synth/hud events
+// debug / capture hooks (used by automated smoke & capture scripts; harmless in play)
+window.__npEventLog = [];
 window.__NP = {
   seed: SEED,
   learning: LEARNING,

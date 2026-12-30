@@ -1,14 +1,15 @@
-// missions.js — contract jobs: deliveries, fares and checkpoint runs.
-// A mission is pure data + update(game, dt); Game owns spawning the next one.
-// Mission markers sit on road nodes; pickups require a brief stop.
+// missions.js — contract jobs: deliveries, fares, and checkpoint runs.
+// Pure data + pure update(game, mission, dt); Game owns mission lifecycle.
+// Markers sit on road intersections; pickups require a brief low-speed dwell.
 
 import { dist } from '../core/math2.js';
 
-const M = {
+const M = Object.freeze({
   MARKER_R: 46,
   STOP_SPEED: 60,
   DWELL: 0.5,
-};
+  PICKUP_BONUS_S: 4,
+});
 
 function pickNodeAtDistance(world, rng, x, y, dMin, dMax, avoid) {
   for (let tries = 0; tries < 60; tries++) {
@@ -22,22 +23,32 @@ function pickNodeAtDistance(world, rng, x, y, dMin, dMax, avoid) {
   return rng.int(0, world.nodes.length - 1);
 }
 
+/**
+ * Generates a deterministic contract mission relative to the player's position.
+ * @param {import('./world.js').World} world
+ * @param {import('../core/rng.js').Rng} rng
+ * @param {{x: number, y: number}} player
+ * @param {'delivery'|'fare'|'checkpoint'|null} [kind=null]
+ * @param {number} [index=0]
+ */
 export function makeMission(world, rng, player, kind = null, index = 0) {
   const types = ['delivery', 'fare', 'checkpoint'];
-  kind = kind || types[rng.int(0, rng.next() < 0.45 ? 0 : types.length - 1)];
-  const from = world.nearestNode(player.x, player.y);
+  const chosenKind = kind || types[rng.int(0, rng.next() < 0.45 ? 0 : types.length - 1)];
   const a = pickNodeAtDistance(world, rng, player.x, player.y, 900, 2200, null);
   const A = world.nodes[a];
   const b = pickNodeAtDistance(world, rng, A.x, A.y, 900, 2600, a);
   const B = world.nodes[b];
 
-  const base = { kind, phase: 0, dwell: 0, index, done: false, failed: false, gatesDone: 0 };
-  if (kind === 'checkpoint') {
-    // gates: a -> b then two more hops beyond b
+  const base = { kind: chosenKind, phase: 0, dwell: 0, index, done: false, failed: false, gatesDone: 0 };
+  if (chosenKind === 'checkpoint') {
     const c = pickNodeAtDistance(world, rng, B.x, B.y, 700, 1600, a);
     const d = pickNodeAtDistance(world, rng, world.nodes[c].x, world.nodes[c].y, 700, 1600, b);
     base.gates = [a, b, c, d].map(id => ({ ...world.nodes[id] }));
-    const total = dist(player.x, player.y, A.x, A.y) + dist(A.x, A.y, B.x, B.y) + dist(B.x, B.y, world.nodes[c].x, world.nodes[c].y) + dist(world.nodes[c].x, world.nodes[c].y, world.nodes[d].x, world.nodes[d].y);
+    const total =
+      dist(player.x, player.y, A.x, A.y) +
+      dist(A.x, A.y, B.x, B.y) +
+      dist(B.x, B.y, world.nodes[c].x, world.nodes[c].y) +
+      dist(world.nodes[c].x, world.nodes[c].y, world.nodes[d].x, world.nodes[d].y);
     base.timeLimit = total / 205 + 6;
     base.reward = Math.round(120 + total * 0.06);
   } else {
@@ -51,12 +62,22 @@ export function makeMission(world, rng, player, kind = null, index = 0) {
   return base;
 }
 
-export function missionTarget(m, player) {
+/**
+ * Returns the active waypoint target for a mission, or null if completed.
+ * @param {object} m
+ */
+export function missionTarget(m) {
   if (m.kind === 'checkpoint') return m.gates[m.gatesDone] || null;
   return m.phase === 0 ? m.pickup : m.drop;
 }
 
-// returns array of event strings
+/**
+ * Advances mission timers and completion conditions by dt seconds.
+ * @param {import('./game.js').Game} game
+ * @param {object} m
+ * @param {number} dt
+ * @returns {string[]}
+ */
 export function updateMission(game, m, dt) {
   const ev = [];
   const p = game.player;
@@ -83,11 +104,12 @@ export function updateMission(game, m, dt) {
   const target = m.phase === 0 ? m.pickup : m.drop;
   const d = dist(p.x, p.y, target.x, target.y);
   if (m.phase === 0) {
-    if (d < M.MARKER_R && p.speed < M.STOP_SPEED) m.dwell += dt; else m.dwell = 0;
+    if (d < M.MARKER_R && p.speed < M.STOP_SPEED) m.dwell += dt;
+    else m.dwell = 0;
     if (m.dwell >= M.DWELL) {
       m.phase = 1;
       m.dwell = 0;
-      m.timeLeft += 4; // small bonus for the pickup
+      m.timeLeft += M.PICKUP_BONUS_S;
       ev.push('pickup');
     }
   } else if (d < M.MARKER_R) {

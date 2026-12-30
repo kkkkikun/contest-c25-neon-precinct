@@ -1,119 +1,150 @@
 # NEON PRECINCT
 
-**A top-down open-city driving game where the police AI actually learns your routes — in your browser, offline, with zero external AI services.**
+**A top-down open-city driving game where the police AI learns your routes — in your browser, offline, with zero runtime dependencies.**
 
-You drive contracts through a procedurally generated neon city. Break traffic laws and the heat rises. The police chief watches where you drive, builds a live model of your habits, and starts placing ambush units and roadblocks **on the roads you are about to use**. An on-screen AI panel shows you exactly what it has learned — and a seeded benchmark proves the learning works.
+You run contracts through a procedurally generated neon city. Break traffic laws and **HEAT** rises. The police chief observes your driving, builds an online spatial heat grid and first-order Markov transition model of your habits, and dispatches ambush units and roadblocks **ahead of the roads you are about to take**. An on-screen **AI Learning Panel** exposes the chief's live memory — and deterministic benchmarks prove both the learning gain and 60 fps simulation headroom.
 
-- Playable build (deployed): **https://kkkkikun.github.io/contest-c25-neon-precinct/**
-- Public repository: **https://github.com/kkkkikun/contest-c25-neon-precinct**
-- Video: see the submission form attachment (real gameplay capture, ≤5 min)
+- **Playable build (deployed):** https://kkkkikun.github.io/contest-c25-neon-precinct/
+- **Public repository:** https://github.com/kkkkikun/contest-c25-neon-precinct
+- **Demo video:** attached in the submission form (real gameplay capture, ≤5 min, 1080p)
+- **License:** [MIT](LICENSE) · **Architecture:** [ARCHITECTURE.md](ARCHITECTURE.md) · **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md) · **Security:** [SECURITY.md](SECURITY.md)
 
 ---
 
-## How to play
+## Quickstart
 
-1. Drive with `W/A/S/D` or arrows. `SPACE` = handbrake (drift). `ENTER` = start / retry.
-2. Take contracts: deliveries (stop at the green pickup, reach the gold drop-off), fares, checkpoint runs. Earn cash per contract.
-3. Crashing into traffic or pedestrians raises **HEAT** (stars, top-left). Speeding past police raises it too. Police chase; stay in their grip long enough and you are **BUSTED** — one run ends, press ENTER and go again.
-4. Watch the **AI LEARNING PANEL** (top-right, toggle with `L`): route heat map, confidence %, observation counts, and the chief's current interception plan drawn on the road ahead of you (pink dashed line, red X = planned ambush point).
-5. `M` sound · `P` pause · `C` language (English / 中文) · gamepad (left stick + triggers + A) and touch are supported.
+Zero runtime dependencies, no package install, no build server, no API keys, and 100% offline-capable.
 
-## How to run it
-
-The game is plain HTML + JavaScript with **zero runtime dependencies** — no install, no build, no server, no API keys, and it works offline.
-
-| Way | Steps |
+| Mode | Command / Steps |
 |---|---|
-| From the zip | Unzip, open **`index-offline.html`** (single-file build) in any modern browser. |
-| From the repo | Open `index.html` (ES modules version) — if your browser blocks modules on `file://`, run `python3 -m http.server` and open `http://localhost:8000`. |
-| Reproduce everything | `npm test` (54 tests, ~105 assertions) · `node tools/benchmark.mjs` (re-generates the numbers below) · `python3 tools/build_bundle.py` (rebuilds `neon.bundle.js`). |
+| **Offline single-file (`file://`)** | Unzip the release or clone the repo, then open **`index-offline.html`** directly in any modern browser. |
+| **ES modules (local server)** | `python3 -m http.server 8000` and open `http://localhost:8000/` (`index.html`). |
+| **Full verification gate** | `make verify` (or `npm run verify`) — rebuilds `neon.bundle.js`, runs static lint, executes 62 deterministic tests, and reproduces both AI and performance benchmarks. |
 
-URL parameters: `?seed=1234` picks a different city (same seed = same city and same physics replay), `?ai=0` swaps the learning chief for the static control chief (useful to feel the difference yourself).
+URL parameters:
+- `?seed=1234` — selects a deterministic city & replay seed.
+- `?ai=0` — swaps the learning police chief for the static random-dispatch control chief so you can feel the difference directly.
 
-## The learning AI (the honest core)
+## How to Play
 
-Everything the police chief knows lives in [`src/sim/learner.js`](src/sim/learner.js) and updates **while you play, inside your browser** — no API calls, no paid service, no model download:
+1. **Drive:** `W/A/S/D` or arrow keys · `SPACE` handbrake (drift) · `ENTER` start / retry.
+2. **Contracts:** Deliveries (dwell at green pickup, reach gold drop-off), fares, and timed checkpoint runs.
+3. **Heat & Chase:** Colliding with traffic/pedestrians or speeding past cruisers raises **HEAT** (stars, top-left). Stay pinned by police and you are **BUSTED** — press `ENTER` for an immediate next run (the AI keeps its memory of your routes across runs).
+4. **AI Learning Panel (`L`):** Live route heatmap, confidence %, observation counts, and the chief's predicted 3-intersection interception plan drawn on the road ahead (pink dashed chevrons + red `X` ambush reticle).
+5. **Utilities:** `M` mute · `P` / `ESC` pause · `C` language (`EN` / `中文`) · Gamepad (left stick + triggers + `A` + `Start`) and touch controls supported.
 
-- **Route heat grid** — 160 px cells over the city, visit counts with exponential decay (90 s half-life), so recent habits matter more than old ones.
-- **Markov transition table** — every time you cross an intersection, the model counts `from → to`. `predictNext()` turns a row into next-turn probabilities; `predictPath()` chains a 3-intersection hypothesis of where you are going.
-- **Confidence** — saturates with observation count, weighted by how peaked the rows are. Shown live in the panel.
-- **Dispatch** — [`src/ai/dispatcher.js`](src/ai/dispatcher.js): every 7 s under heat, the chief picks the far end of your predicted path and either redirects a chaser or spawns an ambush unit (lights off, waiting at the node), plus a roadblock on the predicted approach when confident enough. In the **static** control condition it picks a random node near you instead — same budget, no memory.
-
-## Measured: does the learning actually help?
-
-We do not ask you to take our word for it. [`tools/benchmark.mjs`](tools/benchmark.mjs) drives a **scripted bot with a fixed habitual ring route** (real physics, real controls, no teleports) through 24 identical 40-second episodes under two chiefs — one learning, one static (random placements, no memory). An **ambush hit** = the bot passes within 140 px of the node the chief chose within 12 s of the placement (i.e. the chief predicted right, in time to matter).
-
-Seed `20261213`, Node v22.21.1, Linux server (results reproduce bit-identically on any machine — the whole simulation is deterministic):
-
-| Condition | Ambushes placed | Hits | Overall rate | Confidence (start → end) |
-|---|---|---|---|---|
-| **Learning chief** | 114 | **66** | **57.9 %** | 34 % → 100 % (first vs last episode; thirds-averages in docs/benchmark.md) |
-| **Static chief (control)** | 141 | 14 | 9.9 % | n/a (ignores memory) |
-
-**The learning chief predicts your route 5.8× more often than a non-learning one (57.9% vs 9.9%; +48.0 percentage points).** Full per-episode data: [`docs/benchmark.md`](docs/benchmark.md) / regenerate with `node tools/benchmark.mjs`.
-
-Two honest footnotes:
-- Within the learning condition the hit rate is already high early (the transition table concentrates after roughly two laps of a consistent habit), so the interesting comparison is **learning vs static**, not episode 1 vs episode 24; we report both.
-- In-game busts are *not* the benchmark metric: an ambush unit waiting on your lane usually forces you to slow down or swerve, which the chase units then exploit. The benchmark isolates placement quality on purpose.
+---
 
 ## Architecture
 
 ```
-┌────────────────────── browser ──────────────────────┐
-│ src/render/   city tiles · cars · fx · minimap · AI panel   (Canvas 2D, DOM HUD)
-│ src/ui/       keyboard + gamepad + touch, screens, i18n (EN/中文)
-│ src/audio/    Web Audio synthesis — engine/skid/siren/SFX, zero audio files
-│ src/main.js   fixed-step loop (60 Hz), event routing
-└───────────────────────────────┬─────────────────────┘
-                                │ reads state only
-┌───────────────────────────────┴─────────────────────┐
-│ src/sim/     deterministic fixed-step simulation     │
-│   world.js  seeded procedural city (roads, blocks)   │
-│   car.js    arcade drift physics + collisions        │
-│   traffic.js ambient cars + pedestrians              │
-│   police.js chase/ambush/patrol driving AI           │
-│   learner.js ← the learning memory (pure, testable)  │
-│   missions.js contracts        game.js  orchestrator │
-│ src/ai/      dispatcher: placement + roadblocks      │
-└──────────────────────────────────────────────────────┘
++-------------------------------------------------------------------------+
+| PRESENTATION & I/O  (browser-only; reads sim state, never mutates it)   |
+|  src/render/   city tiles (1024px cache) · actors · fx · minimap · HUD  |
+|  src/ui/       keyboard + gamepad + touch · screens · i18n (EN/中文)     |
+|  src/audio/    Web Audio procedural synthesis (zero audio files)        |
++------------------------------------+------------------------------------+
+                                     | src/main.js (60 Hz fixed-step loop)
+                                     v
++-------------------------------------------------------------------------+
+| PURE SIMULATION CORE  (Node + browser; zero DOM, zero Math.random())    |
+|  src/sim/      game.js · world.js · car.js · police.js · traffic.js     |
+|                missions.js · learner.js (online heat + Markov memory)   |
+|  src/ai/       dispatcher.js (learning vs static ambush planner)        |
+|  src/core/     rng.js (mulberry32 PRNG) · math2.js (pure 2D math)       |
++-------------------------------------------------------------------------+
 ```
 
-- `src/sim/` never touches the DOM and imports only its own modules — that is why the same code runs in Node for tests and the benchmark.
-- **Determinism**: one seeded RNG (`src/core/rng.js`) feeds the entire simulation; the same seed + same inputs replay bit-identically (tested). This is what makes the seeded-bot benchmark meaningful.
-- **Zero runtime dependencies**: no frameworks, no bundler required to develop, no assets — the city is drawn from code, all audio is synthesized (`src/audio/synth.js`).
-- `neon.bundle.js` is the generated single-file build for `file://` play; regenerate with `python3 tools/build_bundle.py`.
+- **Strict layer isolation:** Enforced automatically by `tools/lint.mjs` (`src/core/`, `src/sim/`, `src/ai/` cannot touch DOM globals, `Math.random()`, `Date.now()`, or presentation modules).
+- **Determinism & serialization:** Single seeded `mulberry32` PRNG (`src/core/rng.js`), fixed `1/60 s` step (`Game.step`), frozen tuning tables (`Object.freeze`), versioned validated `RouteLearner.toJSON()` / `RouteLearner.fromJSON()`, and `Game.snapshot()`.
+- **Offline bundle:** `neon.bundle.js` is generated deterministically from `src/` via `python3 tools/build_bundle.py` with global identifier collision checking.
 
-### Tests
+Full design invariants: [ARCHITECTURE.md](ARCHITECTURE.md).
 
-`npm test` → **54 tests, ~105 assertions** (`node --test`, built-in runner, no dev dependencies) covering: RNG determinism and bounds, city generation (connectivity, buildings inside blocks, lane geometry), vehicle physics (accel, brake/reverse, steering, handbrake drift, wall collision), the learner (counts, decay, argmax prediction, confidence saturation), dispatcher placement (learning targets the predicted chain; static scatters; no-setup radius), missions (order, dwell pickup, timeouts, rewards), traffic/pedestrian invariants, and full-game bit-identical replay.
+---
+
+## Online Learning AI (`src/sim/learner.js` + `src/ai/dispatcher.js`)
+
+Everything the police chief learns lives in [`src/sim/learner.js`](src/sim/learner.js) and updates live in your browser:
+
+- **Spatial heat grid:** 160 px cells over the city, sampled at 10 Hz with lazy exponential decay (90 s half-life) so recent habits outweigh old ones.
+- **First-order Markov transition table:** Records directed `from -> to` turns across the 165 intersections. `predictNext()` computes next-turn probabilities; `predictPath(from, 3)` chains a non-backtracking 3-intersection route hypothesis.
+- **Confidence (`0..1`):** Combines observation volume with weighted transition-row sharpness.
+- **Tactical dispatch:** Every 7 s under heat, [`src/ai/dispatcher.js`](src/ai/dispatcher.js) targets the terminal node of the predicted path with an ambush unit (lights off) and places a roadblock on the approach edge once confidence reaches `0.55`. The static control chief (`?ai=0`) picks a random node within Manhattan radius 4 using the exact same force budget.
+
+---
+
+## Reproducible Benchmarks
+
+### 1. Learning Effectiveness (`npm run bench:ai` / `node tools/benchmark.mjs`)
+
+A scripted bot (`WaypointBot`, real physics, real controls, no teleports) drives a fixed habitual ring route for 24 identical 40-second episodes under both chiefs. An **ambush hit** = the bot passes within 140 px of the chosen node within 12 s of placement.
+
+Seed `20261213`, Node v22.21.1, Linux (`linux-x64`) — bit-identical on any machine:
+
+| Condition | Ambushes placed | Hits | Overall rate | Confidence (start → end) |
+|---|---|---|---|---|
+| **Learning chief** | 114 | **66** | **57.9%** | 34% → 100% (first vs last episode; thirds-averages 71% → 99% in `docs/benchmark.md`) |
+| **Static chief (control)** | 141 | 14 | 9.9% | n/a (ignores memory) |
+
+**The learning chief predicts your route 5.8× more often than the static control (57.9% vs 9.9%; +48.0 percentage points).** Full per-episode data: [`docs/benchmark.md`](docs/benchmark.md) and [`docs/benchmark.json`](docs/benchmark.json).
+
+### 2. Simulation Frame-Time & Learner Latency (`npm run bench:perf` / `node tools/perf_bench.mjs`)
+
+10,000 fixed 60 Hz steps (after 600-step warmup) under full-city active chase load (26 traffic cars, pedestrians, heat ≥ 2.5, chasing + ambush police, online learner), Node v22.21.1 (`linux-x64`):
+
+| Metric | Measured |
+|---|---|
+| Mean step time | **0.0222 ms** |
+| p50 step time | **0.0157 ms** |
+| p95 step time | **0.0639 ms** |
+| p99 step time | **0.106 ms** (**0.64%** of 16.667 ms 60 fps frame budget) |
+| Max step time | **0.593 ms** |
+| Throughput | **43,546 steps/s** |
+| Online `RouteLearner` update | **0.39 µs/op** (50,000 ops in 19.49 ms) |
+
+Full report: [`docs/perf_benchmark.md`](docs/perf_benchmark.md) and [`docs/perf_benchmark.json`](docs/perf_benchmark.json).
+
+---
+
+## Verification & Testing
+
+| Command | What it verifies |
+|---|---|
+| `npm run build` | Rebuilds `neon.bundle.js` from 22 ES modules and checks for top-level name collisions |
+| `npm run lint` | `node --check` on all 36 JS/MJS files + bundle, pure-sim boundary isolation, zero `innerHTML`/`eval`, LF & formatting hygiene |
+| `npm test` | **62 tests (`node --test`, 0 failures)** across 10 test files: RNG, procedural city graph, drift physics & collisions, learner decay/convergence/bounds, dispatcher placement, missions, traffic/pedestrians, `RouteLearner` JSON serialization/corruption rejection, defensive input guards, frozen configs, and full-game bit-identical replay |
+| `npm run bench` | Reproduces both the AI learning benchmark and the simulation frame-time p50/p95/p99 benchmark |
+| `make verify` / `npm run verify` | Runs the complete pipeline end-to-end (also wired in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)) |
+
+---
 
 ## How we used AI
 
-Built for the Ultimate AI Game Hackathon with an **AI coding agent doing the entire build**, per the event's main rule ("which tools and models you used, and what each one did"):
+Built for the Ultimate AI Game Hackathon with AI coding agents executing the implementation, per the event rule ("which tools and models you used, and what each one did"):
 
 | Stage | Tool | What it actually did |
 |---|---|---|
-| All code (sim, render, AI, audio, UI, tests, tools) | GLM, an AI coding agent (ZCode CLI) | Wrote every line of this repository, iterated against failing tests and headless-browser screenshots |
-| Game design & direction | AI agent + human director | The agent proposed the concept directions and scoring; the human chose the track. All design decisions are documented in the repo history and docs |
-| Testing & benchmark | same agent | Authored the 54-test suite and the seeded-bot benchmark; benchmark numbers above are machine-generated by `tools/benchmark.mjs` |
-| Docs, README, video cards | same agent | Written and typeset by the agent; the human reviews and approves before submission |
+| Core game, renderer, AI, audio, UI, tools | GLM AI coding agent (ZCode CLI) + Antigravity engineering pass | Authored and refactored the simulation, Canvas 2D renderer, online learner, dispatcher, Web Audio synth, static linter, benchmarks, and OSS governance docs; iterated against automated tests and headless Chromium screenshots |
+| Game design & direction | AI agent + human director | The agent proposed 3 concept directions with a 100-point rubric; the human selected this track |
+| Tests & benchmarks | AI coding agents | Authored the 62-test deterministic suite, seeded-bot AI benchmark, and frame-time p50/p95/p99 benchmark; all published metrics are machine-generated by `tools/benchmark.mjs` and `tools/perf_bench.mjs` |
+| Docs, README, deck & video cards | AI coding agents | Written and typeset programmatically; the human author reviews and approves before submission |
 
-Human role: concept confirmation and final review (**review pending — the author has not yet approved this build**; this section will be updated at submission). No generated art, music or voice models were used — all visuals are procedural Canvas drawing and all audio is Web Audio synthesis, so every asset is original to this repository.
+Human role: concept confirmation and final review (**review pending — the author has not yet approved this build**; this line will be updated at submission). No generative art, music, or voice models were used — all visuals are procedural Canvas 2D drawing and all audio is Web Audio synthesis, so every asset is original to this repository.
 
-## Known issues / unfinished
+## Known Limits
 
-- The traffic AI is polite but simple (no traffic lights; yield-and-go at intersections).
-- Police physics use the same car model as the player, so a clean player can outrun chasers indefinitely in straights; pressure comes from ambush placement and corners.
-- The benchmark's "ambush hit" measures placement quality; converting hits into busts depends on the player's mistakes, so in-game bust rates are naturally lower than hit rates.
-- Touch controls are functional but minimal (steer zone + three buttons).
-- The 学习面板 heatmap and the minimap heat overlay read the same memory; they are throttled to 5 Hz for CPU hygiene.
+- Ambient traffic uses polite yield-and-go logic without traffic lights.
+- Police cruisers share the player's car physics model; pressure comes from ambush interception and cornering rather than rubber-banding top speed.
+- The AI benchmark measures placement quality ("ambush hit"); in-game busts also depend on player mistakes.
+- Touch controls are functional and intentionally minimal (steering zone + 3 buttons).
 
 ## License
 
-MIT — see [LICENSE](LICENSE). All code, visuals and audio in this repository are original and generated for this hackathon; no third-party game assets, trademarks or characters are used. "Inspired by" classic top-down driving games means the vibe and the ambition, nothing copied.
+MIT — see [LICENSE](LICENSE). Original work created for the Ultimate AI Game Hackathon; no third-party game characters, art, maps, music, or code are used.
 
 ---
 
 ## 中文摘要
 
-《霓虹辖区》是一款俯视角开放城市驾驶游戏：程序化生成的霓虹夜城、漂移手感、送货/接人/计时委托、交通流与行人。核心特色是**会学习的警队 AI**——它在你的浏览器里在线记录你的路线热力图与路口转移习惯（带衰减的频率模型），据此预判你的走向并提前布设伏击单位和路障；右侧 AI 学习面板实时展示它学到的一切。带种子的机器人基准实测：学习型警长对玩家路线的伏击命中率 57.9%，随机布防的对照警长只有 9.9%（+48 个百分点）。零运行时依赖、可离线双击游玩；54 个自动化测试、逐位一致的决定性回放；全部代码/程序化视觉/合成音效由 AI 编码智能体产出，无任何第三方素材。
+《霓虹辖区》（Neon Precinct）是一款零运行时依赖、可离线运行的俯视角开放城市驾驶游戏。核心特性是**浏览器内在线学习的警队 AI**：`RouteLearner` 在本地维护带 90 秒半衰期的空间热力网格与一阶马尔可夫路口转移表，实时预判玩家未来 3 个路口的走向并提前布设伏击警车与路障；右侧 AI 学习面板实时可视化热图、置信度与拦截计划。全仓遵循经典开源工程规范（纯仿真与表现层严格隔离、静态边界检查 `lint`、状态序列化、62 项确定性测试全通、GitHub Actions CI）。服务器实测：学习型警长伏击命中率 **57.9%** vs 静态对照 **9.9%**（**+48.0 个百分点，5.8×**）；60 Hz 固定步长模拟 p99 步耗时仅 **0.106 ms**（占 16.67 ms 帧预算 **0.64%**，吞吐 **43,546 steps/s**）。

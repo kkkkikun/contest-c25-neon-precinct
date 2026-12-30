@@ -1,11 +1,29 @@
 {
   "name": "neon-precinct",
-  "version": "1.0.0",
-  "description": "Top-down open-city driving where the police AI learns your routes — zero runtime dependencies, runs offline.",
+  "version": "1.1.0",
+  "description": "Top-down open-city driving game where an in-browser police AI learns your routes — zero runtime dependencies, deterministic fixed-step simulation, offline-ready.",
   "type": "module",
-  "scripts": {
-    "test": "node --test",
-    "benchmark": "node tools/benchmark.mjs"
+  "engines": {
+    "node": ">=20.0.0"
   },
+  "scripts": {
+    "build": "python3 tools/build_bundle.py",
+    "lint": "node tools/lint.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "bench:ai": "node tools/benchmark.mjs",
+    "bench:perf": "node tools/perf_bench.mjs",
+    "bench": "npm run bench:ai && npm run bench:perf",
+    "verify": "npm run build && npm run lint && npm test && npm run bench"
+  },
+  "keywords": [
+    "game",
+    "ai",
+    "markov",
+    "online-learning",
+    "deterministic-simulation",
+    "canvas2d",
+    "web-audio",
+    "zero-dependencies"
+  ],
   "license": "MIT"
 }

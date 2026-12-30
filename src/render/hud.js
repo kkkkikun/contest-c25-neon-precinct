@@ -1,9 +1,13 @@
 // hud.js — DOM-based HUD: speed, cash, heat, mission banner + timer, toasts.
-// Updated at ~12 Hz from main loop. All strings via i18n.
+// Updated at ~12 Hz from main loop. All strings via i18n; strictly uses
+// textContent / DOM nodes (zero innerHTML) for XSS hygiene.
 
 import { t } from '../ui/i18n.js';
 
 export class HUD {
+  /**
+   * @param {Document} root
+   */
   constructor(root) {
     this.speedEl = root.querySelector('#hud-speed');
     this.cashEl = root.querySelector('#hud-cash');
@@ -13,7 +17,14 @@ export class HUD {
     this.timerBar = root.querySelector('#hud-timer-bar');
     this.toastsEl = root.querySelector('#hud-toasts');
     this.acc = 0;
-    this.toastTimers = [];
+
+    // Pre-build mission banner nodes to avoid innerHTML and per-frame DOM churn.
+    this._mKind = root.createElement('b');
+    this._mSep1 = root.createTextNode('');
+    this._mReward = root.createElement('span');
+    this._mReward.className = 'reward';
+    this.missionEl.textContent = '';
+    this.missionEl.append(this._mKind, this._mSep1, this._mReward);
   }
 
   toast(text, cls = 'toast-info') {
@@ -49,17 +60,23 @@ export class HUD {
 
     const m = game.mission;
     if (m && !m.done && !m.failed) {
-      const kind = m.kind === 'checkpoint' ? `${t('missionCheckpoint')} ${m.gatesDone + 1}/${m.gates.length}`
-        : `${t('mission' + (m.kind === 'delivery' ? 'Delivery' : 'Fare'))}`;
-      const phase = m.kind === 'checkpoint' ? `${t('missionNextGate')} ${m.gatesDone + 1}`
+      const kind = m.kind === 'checkpoint'
+        ? `${t('missionCheckpoint')} ${m.gatesDone + 1}/${m.gates.length}`
+        : t('mission' + (m.kind === 'delivery' ? 'Delivery' : 'Fare'));
+      const phase = m.kind === 'checkpoint'
+        ? `${t('missionNextGate')} ${m.gatesDone + 1}`
         : m.phase === 0 ? t('missionPickup') : t('missionDropoff');
-      this.missionEl.innerHTML = `<b>${kind}</b> · ${phase} · <span class="reward">$${m.reward}</span>`;
+      this._mKind.textContent = kind;
+      this._mSep1.textContent = ` · ${phase} · `;
+      this._mReward.textContent = `$${m.reward}`;
       const frac = Math.max(0, Math.min(1, m.timeLeft / m.timeLimit));
       this.timerBar.style.width = `${frac * 100}%`;
       this.timerBar.style.background = frac < 0.25 ? '#ff5a5a' : '#ffd24a';
       this.timerEl.textContent = `${m.timeLeft.toFixed(1)}s`;
     } else {
-      this.missionEl.innerHTML = `<b>${t('toastNewMission')}</b>`;
+      this._mKind.textContent = t('toastNewMission');
+      this._mSep1.textContent = '';
+      this._mReward.textContent = '';
       this.timerBar.style.width = '0%';
       this.timerEl.textContent = '';
     }
